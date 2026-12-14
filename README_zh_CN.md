@@ -234,6 +234,10 @@ Imports analysis options
 >
 > 该工具可以分析剥离 symbol 的二进制文件，但可能导致结果不准确。
 
+使用 Go 1.28 的 `-ldflags=-splitdwarf` 构建 Mach-O 文件时，把 `app.dSYM` 与 `app` 放在同一目录。
+命令行工具在分析和比较文件时会自动读取 UUID 和架构匹配的调试信息，只统计主文件的体积。
+使用 `--no-dwarf` 可跳过调试信息。
+
 ## TODO
 
 - [ ] 添加更多用于反汇编二进制文件的模式

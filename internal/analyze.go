@@ -44,6 +44,12 @@ func Analyze(name string, reader io.ReaderAt, size uint64, options Options) (*re
 	slog.Info("Finding build info...")
 
 	rawWrapper := wrapper.NewWrapper(file.GetParsedFile())
+	// A display name supplied with an in-memory upload is not a local path.
+	if m, ok := rawWrapper.(*wrapper.MachoWrapper); ok && !options.SkipDwarf {
+		if binary, ok := reader.(utils.BinaryFile); ok {
+			m.BinaryPath = binary.Path()
+		}
+	}
 	wasmWrapper, isWasm := rawWrapper.(*wrapper.WasmWrapper)
 	if isWasm {
 		if err = wasmWrapper.LoadRaw(reader, size); err != nil {

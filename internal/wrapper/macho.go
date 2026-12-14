@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ZxillyFork/gore"
 	"github.com/blacktop/go-macho"
 	"github.com/blacktop/go-macho/types"
 
@@ -19,6 +20,7 @@ import (
 )
 
 type MachoWrapper struct {
+	BinaryPath     string // Set only for local files with possible .dSYM companions.
 	file           *macho.File
 	chainedFixedUp bool
 	memOnly        []addrRange // sorted, merged memory-only ranges (zerofill/bss)
@@ -165,8 +167,22 @@ func readMachoDWARFSection(reader io.ReaderAt, s *types.Section) ([]byte, error)
 	return b, nil
 }
 
-// DWARF a copy of go-macho's DWARF function
+// DWARF prefers embedded data. Only the DWARF reader uses the companion,
+// so offsets and section sizes always refer to the original executable.
 func (m *MachoWrapper) DWARF() (*dwarf.Data, error) {
+	d, err := machoDWARF(m.file)
+	if err == nil || m.BinaryPath == "" {
+		return d, err
+	}
+	companion, openErr := gore.OpenMachODSYM(m.BinaryPath, m.file)
+	if openErr != nil {
+		return nil, errors.Join(err, openErr)
+	}
+	d, err = machoDWARF(companion)
+	return d, errors.Join(err, companion.Close())
+}
+
+func machoDWARF(file *macho.File) (*dwarf.Data, error) {
 	dwarfSuffix := func(s *types.Section) string {
 		name := s.Name
 		var prefix int
@@ -196,7 +212,7 @@ func (m *MachoWrapper) DWARF() (*dwarf.Data, error) {
 	// are the ones the debug/dwarf package uses.
 	// Don't bother loading others.
 	dat := map[string][]byte{"abbrev": nil, "info": nil, "str": nil, "line": nil, "ranges": nil}
-	for _, s := range m.file.Sections {
+	for _, s := range file.Sections {
 		suffix := dwarfSuffix(s)
 		if suffix == "" {
 			continue
@@ -204,7 +220,7 @@ func (m *MachoWrapper) DWARF() (*dwarf.Data, error) {
 		if _, ok := dat[suffix]; !ok {
 			continue
 		}
-		b, err := readMachoDWARFSection(m.file, s)
+		b, err := readMachoDWARFSection(file, s)
 		if err != nil {
 			return nil, err
 		}
@@ -217,7 +233,7 @@ func (m *MachoWrapper) DWARF() (*dwarf.Data, error) {
 	}
 
 	// Look for DWARF4 .debug_types sections and DWARF5 sections.
-	for i, s := range m.file.Sections {
+	for i, s := range file.Sections {
 		suffix := dwarfSuffix(s)
 		if suffix == "" {
 			continue
@@ -227,7 +243,7 @@ func (m *MachoWrapper) DWARF() (*dwarf.Data, error) {
 			continue
 		}
 
-		b, err := readMachoDWARFSection(m.file, s)
+		b, err := readMachoDWARFSection(file, s)
 		if err != nil {
 			return nil, err
 		}

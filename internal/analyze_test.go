@@ -89,6 +89,52 @@ func TestAnalyzeWASM(t *testing.T) {
 	}
 }
 
+func TestAnalyzeMachOSplitDWARF(t *testing.T) {
+	if runtime.GOOS == "js" || goversion.Compare(runtime.Version(), "go1.28") < 0 {
+		t.Skip("requires a Go 1.28+ host compiler")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "main")
+	src := filepath.Join(dir, "main.go")
+	require.NoError(t, os.WriteFile(src, []byte("package main\nfunc main(){println(42)}"), 0o600))
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-ldflags=-splitdwarf", "-o", path, src)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOOS=darwin", "GOARCH=arm64", "CGO_ENABLED=0")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	f, err := utils.OpenBinary(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, f.Close()) })
+	size := uint64(f.Len())
+	opts := Options{CoverageDetails: true, SkipDisasm: true}
+	r, err := Analyze(path, f, size, opts)
+	require.NoError(t, err)
+	require.Contains(t, r.Analyzers, entity.AnalyzerDwarf)
+	require.Equal(t, size, r.Size)
+	assertFileCoverage(t, r)
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	upload, err := Analyze(path, bytes.NewReader(data), size, opts)
+	require.NoError(t, err)
+	require.NotContains(t, upload.Analyzers, entity.AnalyzerDwarf)
+	skipped, err := Analyze(path, f, size, Options{SkipDwarf: true, SkipDisasm: true})
+	require.NoError(t, err)
+	require.NotContains(t, skipped.Analyzers, entity.AnalyzerDwarf)
+
+	require.NoError(t, os.Rename(path+".dSYM", path+".saved"))
+	missing, err := Analyze(path, f, size, opts)
+	require.NoError(t, err)
+	require.NotContains(t, missing.Analyzers, entity.AnalyzerDwarf)
+	require.Len(t, missing.Sections, len(r.Sections))
+	for i, section := range r.Sections {
+		require.Equal(t, missing.Sections[i].Name, section.Name)
+		require.Equal(t, missing.Sections[i].Offset, section.Offset)
+		require.Equal(t, missing.Sections[i].FileSize, section.FileSize)
+	}
+	assertFileCoverage(t, missing)
+}
+
 func TestAnalyzeWASM32(t *testing.T) {
 	if runtime.GOOS == "js" || goversion.Compare(runtime.Version(), "go1.28") < 0 {
 		t.Skip("requires a Go 1.28+ host compiler")

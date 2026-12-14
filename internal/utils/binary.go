@@ -13,7 +13,15 @@ type BinaryFile interface {
 	io.ReaderAt
 	io.Closer
 	Len() int
+	Path() string
 }
+
+type mappedBinary struct {
+	*mmap.ReaderAt
+	path string
+}
+
+func (b *mappedBinary) Path() string { return b.path }
 
 type fileBinary struct {
 	f    *os.File
@@ -23,6 +31,7 @@ type fileBinary struct {
 func (b *fileBinary) ReadAt(p []byte, off int64) (int, error) { return b.f.ReadAt(p, off) }
 func (b *fileBinary) Close() error                            { return b.f.Close() }
 func (b *fileBinary) Len() int                                { return b.size }
+func (b *fileBinary) Path() string                            { return b.f.Name() }
 
 var mmapFallbackWarn sync.Once
 
@@ -32,7 +41,7 @@ var mmapFallbackWarn sync.Once
 func OpenBinary(path string) (BinaryFile, error) {
 	r, mmapErr := mmap.Open(path)
 	if mmapErr == nil {
-		return r, nil
+		return &mappedBinary{ReaderAt: r, path: path}, nil
 	}
 	mmapFallbackWarn.Do(func() {
 		slog.Warn("mmap failed, falling back to regular file read", "path", path, "error", mmapErr)

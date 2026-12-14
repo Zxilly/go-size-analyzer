@@ -237,6 +237,11 @@ Imports analysis options
 >
 > The tool can work with stripped binaries, but it may lead to inaccurate results.
 
+For Mach-O binaries built with Go 1.28's `-ldflags=-splitdwarf`, keep
+`app.dSYM` next to `app`. The CLI uses the bundle automatically for analysis
+and diffs when its UUID and architecture match. Only the executable counts
+toward the reported file size. Use `--no-dwarf` to skip debug information.
+
 ## TODO
 
 - [ ] Add more pattern for disassembling the binary
