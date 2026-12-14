@@ -62,11 +62,14 @@ func (w *WasmWrapper) IndexFunctions(arch string, funcs []gosym.Func) error {
 		return fmt.Errorf("wasm32: %d pclntab entries for %d code bodies", len(funcs), len(w.functionRanges))
 	}
 	indices := make(map[uint64]uint64, len(funcs))
+	var previous uint64
 	for i := range funcs {
-		if i > 0 && funcs[i].Entry <= funcs[i-1].Entry {
+		pc := funcs[i].Entry
+		if i > 0 && pc <= previous {
 			return fmt.Errorf("wasm32: unordered pclntab entry at index %d", i)
 		}
-		indices[funcs[i].Entry] = uint64(i)
+		indices[pc] = uint64(i)
+		previous = pc
 	}
 	w.wasm32Indices = indices
 	return nil

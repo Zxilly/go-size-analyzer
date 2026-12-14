@@ -2,7 +2,7 @@ package internal
 
 import (
 	"bytes"
-	"go/version"
+	goversion "go/version"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -90,7 +90,7 @@ func TestAnalyzeWASM(t *testing.T) {
 }
 
 func TestAnalyzeWASM32(t *testing.T) {
-	if runtime.GOOS == "js" || version.Compare(runtime.Version(), "go1.28") < 0 {
+	if runtime.GOOS == "js" || goversion.Compare(runtime.Version(), "go1.28") < 0 {
 		t.Skip("requires a Go 1.28+ host compiler")
 	}
 	dir := t.TempDir()
