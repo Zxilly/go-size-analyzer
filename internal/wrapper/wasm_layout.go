@@ -299,14 +299,8 @@ func (w *WasmWrapper) mappedDataSize(count int, at func(int) entity.AddrPos) uin
 }
 
 func (w *WasmWrapper) FunctionFileRange(pc uint64, modern bool) (entity.FileRange, bool) {
-	if !modern {
-		pc >>= 16
-	}
-	if pc < funcValueOffset {
-		return entity.FileRange{}, false
-	}
-	index := pc - funcValueOffset
-	if index >= uint64(len(w.functionRanges)) {
+	index, ok := w.functionIndex(pc, modern)
+	if !ok || index >= uint64(len(w.functionRanges)) {
 		return entity.FileRange{}, false
 	}
 	return w.functionRanges[index], true
@@ -328,14 +322,8 @@ func (w *WasmWrapper) RecognizedSection(name string) bool {
 }
 
 func (w *WasmWrapper) FunctionInstructions(pc uint64, modern bool) ([]wasmir.Instruction, bool) {
-	if !modern {
-		pc >>= 16
-	}
-	if pc < funcValueOffset || w.module == nil {
-		return nil, false
-	}
-	i := pc - funcValueOffset
-	if i >= uint64(len(w.module.Funcs)) {
+	i, ok := w.functionIndex(pc, modern)
+	if !ok || w.module == nil || i >= uint64(len(w.module.Funcs)) {
 		return nil, false
 	}
 	return w.module.Funcs[i].Body, true

@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ZxillyFork/gore"
+	"github.com/ZxillyFork/gosym"
 	"github.com/eliben/watgo/wasmir"
 
 	"github.com/Zxilly/go-size-analyzer/internal/entity"
@@ -26,6 +28,8 @@ type WasmWrapper struct {
 	sections       map[string]wasmSection
 	functionSizes  []uint64
 	functionRanges []entity.FileRange
+	wasm32Indices  map[uint64]uint64
+	zeroBased      bool
 	fileMappings   []entity.FileMapping
 	mappingsDirty  bool
 	fileMetadata   []entity.FileRange
@@ -43,20 +47,51 @@ var _ RawFileWrapper = (*WasmWrapper)(nil)
 
 const funcValueOffset = 0x1000
 
-func (w *WasmWrapper) GetFunctionSize(idx uint64, meq125 bool) uint64 {
-	// Go 1.25+ stores PC_F directly in pclntab, older versions store full PC (PC_F << 16)
-	if !meq125 {
-		idx = idx >> 16
+// IndexFunctions maps Go PCs to code bodies before package filtering.
+func (w *WasmWrapper) IndexFunctions(arch string, funcs []gosym.Func) error {
+	w.wasm32Indices = nil
+	w.zeroBased = false
+	if arch != gore.ArchWASM32 {
+		// Go 1.28 removed the 0x1000 bias from GOARCH=wasm indices.
+		w.zeroBased = len(funcs) > 0 && funcs[0].Entry == 0
+		return nil
 	}
-	// malformed pclntab entry
-	if idx < funcValueOffset {
-		return 0
+	// wasm32 uses nonuniform logical PCs. The Go linker emits both tables
+	// in text order, including go:buildid but excluding imports.
+	if len(funcs) != len(w.functionRanges) {
+		return fmt.Errorf("wasm32: %d pclntab entries for %d code bodies", len(funcs), len(w.functionRanges))
 	}
-	idx -= funcValueOffset
-	if idx >= uint64(len(w.functionSizes)) {
-		return 0
+	indices := make(map[uint64]uint64, len(funcs))
+	for i := range funcs {
+		if i > 0 && funcs[i].Entry <= funcs[i-1].Entry {
+			return fmt.Errorf("wasm32: unordered pclntab entry at index %d", i)
+		}
+		indices[funcs[i].Entry] = uint64(i)
 	}
+	w.wasm32Indices = indices
+	return nil
+}
 
+func (w *WasmWrapper) functionIndex(pc uint64, modern bool) (uint64, bool) {
+	if w.wasm32Indices != nil {
+		index, ok := w.wasm32Indices[pc]
+		return index, ok
+	}
+	if w.zeroBased {
+		return pc, true
+	}
+	// GOARCH=wasm stores PC_F directly since Go 1.25 and PC_F << 16 before it.
+	if !modern {
+		pc >>= 16
+	}
+	return pc - funcValueOffset, pc >= funcValueOffset
+}
+
+func (w *WasmWrapper) GetFunctionSize(pc uint64, modern bool) uint64 {
+	idx, ok := w.functionIndex(pc, modern)
+	if !ok || idx >= uint64(len(w.functionSizes)) {
+		return 0
+	}
 	return w.functionSizes[idx]
 }
 
@@ -146,6 +181,8 @@ func (w *WasmWrapper) LoadRaw(reader io.ReaderAt, size uint64) error {
 	w.sections = make(map[string]wasmSection)
 	w.functionSizes = nil
 	w.functionRanges = nil
+	w.wasm32Indices = nil
+	w.zeroBased = false
 	w.fileMappings = nil
 	w.mappingsDirty = false
 	w.fileMetadata = nil
@@ -212,8 +249,11 @@ func (*WasmWrapper) Text() (textStart uint64, text []byte, err error) {
 	return textStart, nil, errors.New("text section not supported")
 }
 
-func (*WasmWrapper) GoArch() string {
-	return "wasm"
+func (w *WasmWrapper) GoArch() string {
+	if w.wasm32Indices != nil {
+		return gore.ArchWASM32
+	}
+	return gore.ArchWASM
 }
 
 func (w *WasmWrapper) ReadAddr(addr, size uint64) ([]byte, error) {

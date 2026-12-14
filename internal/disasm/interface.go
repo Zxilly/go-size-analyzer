@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"unicode/utf8"
 
+	"github.com/ZxillyFork/gore"
+
 	"github.com/Zxilly/go-size-analyzer/internal/entity"
 	"github.com/Zxilly/go-size-analyzer/internal/wrapper"
 )
@@ -61,13 +63,12 @@ func NewExtractor(rawFile wrapper.RawFileWrapper,
 	extractor.text = text
 	extractor.textStart = textStart
 	extractor.textEnd = textStart + uint64(len(text))
-	extractor.goarch = goarch
 	extractor.extractor = extractFunc
 	return extractor, nil
 }
 
 func NewDataExtractor(raw wrapper.RawFileWrapper, size uint64, sectCheck func(uint64, uint64) bool, goStringSym *entity.AddrPos) *Extractor {
-	extractor := &Extractor{raw: raw, size: size, dataCheck: sectCheck}
+	extractor := &Extractor{raw: raw, size: size, dataCheck: sectCheck, goarch: raw.GoArch()}
 	var validators []validator
 	if goStringSym != nil {
 		validators = append(validators, func(addr, size uint64) bool {
@@ -114,32 +115,48 @@ func (e *Extractor) Extract(start, end uint64) []PossibleStr {
 	return e.Resolve(e.extractor(code, start))
 }
 
+// The native disassemblers and GOARCH=wasm use 8-byte Go words.
+func (e *Extractor) wordSize() uint64 {
+	if e.goarch == gore.ArchWASM32 {
+		return 4
+	}
+	return 8
+}
+
 func (e *Extractor) Resolve(candidates []PossibleStr) []PossibleStr {
+	word := e.wordSize()
+	readWord := func(b []byte) uint64 {
+		if word == 4 {
+			return uint64(binary.LittleEndian.Uint32(b))
+		}
+		return binary.LittleEndian.Uint64(b)
+	}
 	out := candidates[:0]
 	for _, candidate := range candidates {
 		if candidate.Header {
-			if e.dataCheck != nil && !e.dataCheck(candidate.Addr, 16) {
+			if e.dataCheck != nil && !e.dataCheck(candidate.Addr, 2*word) {
 				continue
 			}
 			if candidate.TypeAddr != 0 {
 				// internal/abi.Type: Size_, PtrBytes and Kind_ for a string.
-				if e.dataCheck != nil && !e.dataCheck(candidate.TypeAddr, 24) {
+				typePrefix := 2*word + 8
+				if e.dataCheck != nil && !e.dataCheck(candidate.TypeAddr, typePrefix) {
 					continue
 				}
-				typ, err := e.raw.ReadAddr(candidate.TypeAddr, 24)
-				if err != nil || len(typ) != 24 || binary.LittleEndian.Uint64(typ) != 16 || binary.LittleEndian.Uint64(typ[8:]) != 8 || typ[23]&31 != 24 {
+				typ, err := e.raw.ReadAddr(candidate.TypeAddr, typePrefix)
+				if err != nil || uint64(len(typ)) != typePrefix || readWord(typ) != 2*word || readWord(typ[word:]) != word || typ[typePrefix-1]&31 != 24 {
 					continue
 				}
 			}
-			header, err := e.raw.ReadAddr(candidate.Addr, 16)
-			if err != nil || len(header) != 16 {
+			header, err := e.raw.ReadAddr(candidate.Addr, 2*word)
+			if err != nil || uint64(len(header)) != 2*word {
 				continue
 			}
-			addr := binary.LittleEndian.Uint64(header)
+			addr := readWord(header)
 			if macho, ok := e.raw.(*wrapper.MachoWrapper); ok {
 				addr = macho.SlidePointer(addr)
 			}
-			candidate = PossibleStr{Addr: addr, Size: binary.LittleEndian.Uint64(header[8:])}
+			candidate = PossibleStr{Addr: addr, Size: readWord(header[word:])}
 		}
 		out = append(out, candidate)
 	}

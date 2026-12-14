@@ -2,8 +2,11 @@ package internal
 
 import (
 	"bytes"
+	"go/version"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/ZxillyFork/gore"
@@ -84,6 +87,42 @@ func TestAnalyzeWASM(t *testing.T) {
 	for _, section := range result.Sections {
 		require.Falsef(t, section.OnlyInMemory, "section %s should be file-backed in wasm output", section.Name)
 	}
+}
+
+func TestAnalyzeWASM32(t *testing.T) {
+	if runtime.GOOS == "js" || version.Compare(runtime.Version(), "go1.28") < 0 {
+		t.Skip("requires a Go 1.28+ host compiler")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "main.wasm")
+	src := filepath.Join(dir, "main.go")
+	require.NoError(t, os.WriteFile(src, []byte(`package main
+func main() { println("wasm32") }
+`), 0o600))
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-ldflags=-s -w -T 0xe0001240", "-o", path, src)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOOS=wasip1", "GOARCH=wasm32", "CGO_ENABLED=0")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	r, err := Analyze(path, bytes.NewReader(data), uint64(len(data)), Options{CoverageDetails: true})
+	require.NoError(t, err)
+	assertFileCoverage(t, r)
+	require.Contains(t, r.Analyzers, entity.AnalyzerTyp)
+	require.Contains(t, r.Analyzers, entity.AnalyzerPclntabMeta)
+	require.Contains(t, r.Analyzers, entity.AnalyzerDisasm)
+	require.NotNil(t, r.Packages["main"])
+	for fn := range r.Packages["main"].Functions {
+		if fn.FullName == "main.main" {
+			require.True(t, fn.Wasm)
+			require.GreaterOrEqual(t, fn.Addr, uint64(0xe0001240))
+			require.Positive(t, fn.CodeSize)
+			require.NotEmpty(t, fn.PclnRanges)
+			return
+		}
+	}
+	t.Fatal("missing main.main")
 }
 
 func BenchmarkAnalyzeWasm(b *testing.B) {

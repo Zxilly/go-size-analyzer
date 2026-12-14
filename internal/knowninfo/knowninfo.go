@@ -17,7 +17,7 @@ import (
 func ptrSizeAndOrder(goarch string) (int, binary.ByteOrder) {
 	ptrSize := 8
 	switch goarch {
-	case "386", "arm", "armbe", "mips", "mipsle", "mips64p32", "mips64p32le":
+	case "386", "arm", "armbe", "mips", "mipsle", "mips64p32", "mips64p32le", gore.ArchWASM32:
 		ptrSize = 4
 	default:
 	}

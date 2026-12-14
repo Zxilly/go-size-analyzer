@@ -7,6 +7,7 @@ const (
 	wordConstant
 	wordAddress
 	wordLoad
+	wordHeaderLoad // Both words of a wasm32 string header loaded by i64.load.
 )
 
 type trackedWord struct {
@@ -29,9 +30,12 @@ type wordTracker struct {
 	clock            uint64
 	result           map[PossibleStr]struct{}
 	constantPointers bool
+	wordSize         int64
 }
 
-func newWordTracker() wordTracker { return wordTracker{result: make(map[PossibleStr]struct{})} }
+func newWordTracker() wordTracker {
+	return wordTracker{result: make(map[PossibleStr]struct{}), wordSize: 8}
+}
 
 func (s *wordTracker) reset() { s.regs = [32]trackedWord{}; s.stores = [16]memoryWord{} }
 
@@ -69,7 +73,7 @@ func (s *wordTracker) pair(ptr, length trackedWord) {
 		s.result[PossibleStr{Addr: length.value, Header: true, TypeAddr: ptr.value}] = struct{}{}
 	case ptr.kind == wordAddress && length.kind == wordConstant && length.value > 0:
 		s.result[PossibleStr{Addr: ptr.value, Size: length.value}] = struct{}{}
-	case ptr.kind == wordLoad && length.kind == wordLoad && ptr.value <= ^uint64(0)-8 && length.value == ptr.value+8:
+	case ptr.kind == wordLoad && length.kind == wordLoad && length.value > ptr.value && length.value-ptr.value == uint64(s.wordSize):
 		s.result[PossibleStr{Addr: ptr.value, Header: true}] = struct{}{}
 	case ptr.kind == wordAddress && length.kind == wordAddress:
 		s.result[PossibleStr{Addr: length.value, Header: true, TypeAddr: ptr.value}] = struct{}{}
@@ -110,10 +114,10 @@ func (s *wordTracker) store(base int, offset int64, w trackedWord) {
 		if item.base != base || !s.valid(item.word) {
 			continue
 		}
-		if item.offset == offset-8 {
+		if item.offset == offset-s.wordSize {
 			s.pair(item.word, w)
 		}
-		if item.offset == offset+8 {
+		if item.offset == offset+s.wordSize {
 			s.pair(w, item.word)
 		}
 	}
