@@ -186,6 +186,11 @@ func (k *KnownInfo) LoadPackages(f *gore.GoFile, isWasm bool) error {
 	if err != nil {
 		return err
 	}
+	if w, ok := k.Wrapper.(*wrapper.WasmWrapper); ok {
+		if err := w.IndexFunctions(f.FileInfo.Arch, pclntab.Funcs); err != nil {
+			return err
+		}
+	}
 
 	self, err := f.GetPackages()
 	if err != nil {

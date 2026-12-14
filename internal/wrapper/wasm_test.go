@@ -7,6 +7,8 @@ import (
 	"math"
 	"testing"
 
+	"github.com/ZxillyFork/gore"
+	"github.com/ZxillyFork/gosym"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -202,6 +204,45 @@ func TestWasmLoadRawRecordsKnownSectionNames(t *testing.T) {
 		names = append(names, section.Name)
 	}
 	assert.ElementsMatch(t, []string{"start", "data_count", "tag"}, names)
+}
+
+func TestWasmFunctionPCs(t *testing.T) {
+	for _, tc := range []struct {
+		name, arch  string
+		first, next uint64
+		modern      bool
+	}{
+		{"packed", gore.ArchWASM, 0x10000000, 0x10010000, false},
+		{"biased", gore.ArchWASM, 0x1000, 0x1001, true},
+		{"zero-based", gore.ArchWASM, 0, 1, true},
+		{"logical", gore.ArchWASM32, 0xffff0000, 0xffff0067, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &WasmWrapper{
+				module: &wasmir.Module{Funcs: []wasmir.Function{
+					{}, {Body: []wasmir.Instruction{{Kind: wasmir.InstrNop}}},
+				}},
+				functionSizes:  []uint64{3, 2},
+				functionRanges: []entity.FileRange{{Offset: 15, Size: 3}, {Offset: 20, Size: 2}},
+			}
+			funcs := []gosym.Func{{Entry: tc.first}, {Entry: tc.next}}
+			require.NoError(t, w.IndexFunctions(tc.arch, funcs))
+			require.Equal(t, tc.arch, w.GoArch())
+			require.Equal(t, uint64(2), w.GetFunctionSize(tc.next, tc.modern))
+			r, ok := w.FunctionFileRange(tc.next, tc.modern)
+			require.True(t, ok)
+			require.Equal(t, w.functionRanges[1], r)
+			body, ok := w.FunctionInstructions(tc.next, tc.modern)
+			require.True(t, ok)
+			require.Equal(t, w.module.Funcs[1].Body, body)
+			require.Zero(t, w.GetFunctionSize(math.MaxUint64, tc.modern))
+			if tc.arch == gore.ArchWASM32 {
+				require.Zero(t, w.GetFunctionSize(tc.first+1, tc.modern))
+				require.Error(t, w.IndexFunctions(tc.arch, funcs[:1]))
+				require.Error(t, w.IndexFunctions(tc.arch, []gosym.Func{funcs[1], funcs[0]}))
+			}
+		})
+	}
 }
 
 func TestWasmLoadRawPreservesSectionAndFunctionSizes(t *testing.T) {

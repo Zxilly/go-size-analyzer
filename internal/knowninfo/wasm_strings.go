@@ -21,7 +21,7 @@ func (k *KnownInfo) AnalyzeWasmStrings() {
 		if !ok {
 			continue
 		}
-		for _, p := range e.Resolve(disasm.ExtractWasm(body)) {
+		for _, p := range e.Resolve(e.ExtractWasm(body)) {
 			if e.ValidateReference(p) {
 				source := entity.AddrSourceDisasm
 				if p.Copy {

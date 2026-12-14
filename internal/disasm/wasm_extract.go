@@ -11,8 +11,10 @@ type wasmValue struct {
 
 // ExtractWasm follows statically known words and stack-relative addresses.
 // Control boundaries discard state; dynamic program strings are not evaluated.
-func ExtractWasm(body []wasmir.Instruction) []PossibleStr {
+func (e *Extractor) ExtractWasm(body []wasmir.Instruction) []PossibleStr {
 	s := newWordTracker()
+	word := e.wordSize()
+	s.wordSize = int64(word)
 	s.constantPointers = true
 	var stack []wasmValue
 	locals := map[uint32]wasmValue{}
@@ -108,18 +110,36 @@ func ExtractWasm(body []wasmir.Instruction) []PossibleStr {
 			} else {
 				push(wasmValue{})
 			}
-		case wasmir.InstrI64Load:
+		case wasmir.InstrI64Load, wasmir.InstrI32Load, wasmir.InstrI64Load32U, wasmir.InstrI64Load32S:
+			if word == 8 && inst.Kind != wasmir.InstrI64Load {
+				reset()
+				continue
+			}
 			addr := pop()
 			v := wasmValue{}
 			if !addr.relative && addr.word.kind == wordConstant && inst.MemoryIndex == 0 {
 				v.word = trackedWord{kind: wordLoad, value: addr.word.value + inst.MemoryOffset, age: s.clock}
+				if word == 4 && inst.Kind == wasmir.InstrI64Load {
+					v.word.kind = wordHeaderLoad
+				}
 			}
 			push(v)
-		case wasmir.InstrI64Store:
+		case wasmir.InstrI64Store, wasmir.InstrI32Store, wasmir.InstrI64Store32:
 			value, addr := pop(), pop()
-			if inst.MemoryIndex != 0 {
+			if inst.MemoryIndex != 0 || (word == 8 && inst.Kind != wasmir.InstrI64Store) {
 				reset()
 				continue
+			}
+			if word == 4 && inst.Kind == wasmir.InstrI64Store {
+				// wasm32 can copy a complete string header with one i64 load/store.
+				if value.word.kind == wordHeaderLoad && s.valid(value.word) {
+					s.result[PossibleStr{Addr: value.word.value, Header: true}] = struct{}{}
+				}
+				s.stores = [16]memoryWord{}
+				continue
+			}
+			if word == 4 && value.word.kind == wordConstant {
+				value.word.value = uint64(uint32(value.word.value))
 			}
 			if addr.relative {
 				s.store(addr.base, addr.offset+int64(inst.MemoryOffset), value.word)
@@ -134,7 +154,7 @@ func ExtractWasm(body []wasmir.Instruction) []PossibleStr {
 				s.result[PossibleStr{Addr: source.word.value, Size: length.word.value, Copy: true}] = struct{}{}
 				// The compiler copies static aggregates with memory.copy. Inspect
 				// pointer-aligned headers with a bounded amount of work per copy.
-				for offset := uint64(0); offset+16 <= min(length.word.value, 64*1024); offset += 8 {
+				for offset := uint64(0); offset+2*word <= min(length.word.value, 64*1024); offset += word {
 					s.result[PossibleStr{Addr: source.word.value + offset, Header: true}] = struct{}{}
 				}
 			}

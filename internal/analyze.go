@@ -44,7 +44,8 @@ func Analyze(name string, reader io.ReaderAt, size uint64, options Options) (*re
 	slog.Info("Finding build info...")
 
 	rawWrapper := wrapper.NewWrapper(file.GetParsedFile())
-	if wasmWrapper, ok := rawWrapper.(*wrapper.WasmWrapper); ok {
+	wasmWrapper, isWasm := rawWrapper.(*wrapper.WasmWrapper)
+	if isWasm {
 		if err = wasmWrapper.LoadRaw(reader, size); err != nil {
 			return nil, err
 		}
@@ -59,13 +60,8 @@ func Analyze(name string, reader io.ReaderAt, size uint64, options Options) (*re
 		Wrapper: rawWrapper,
 	}
 
-	isWasm := file.FileInfo.Arch == "wasm"
-
-	if isWasm {
-		// buildinfo didn't support wasm yet, we do parse ourselves
-		k.BuildInfo = &gore.BuildInfo{
-			ModInfo: k.Wrapper.(*wrapper.WasmWrapper).GetModInfo(),
-		}
+	if isWasm && k.BuildInfo == nil {
+		k.BuildInfo = &gore.BuildInfo{ModInfo: wasmWrapper.GetModInfo()}
 	}
 
 	slog.Info("Found build info")
