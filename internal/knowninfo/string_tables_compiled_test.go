@@ -55,7 +55,10 @@ func readHook() (func(int) int, int) { return hook.f, hook.n }
 
 func main() {
 	if len(os.Args) > 9 {
-		names, pairs, ranged, blob, hook = nil, nil, nil, "", call{}
+		names = nil
+		pairs = nil
+		ranged = nil
+		blob, hook = "", call{}
 	}
 	p := readPair(len(os.Args))
 	f, n := readHook()

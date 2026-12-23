@@ -229,6 +229,8 @@ func descriptorCallSites(code []byte, pc uint64, arch string, calls map[uint64]s
 		switch name {
 		case "typeAssert", "interfaceSwitch", "wbMove", "typedmemmove":
 			found[name]++
+		default:
+			continue
 		}
 	}
 	return found

@@ -104,7 +104,9 @@ func boundsImage(t *testing.T, goos, path string) (syms []boundsSymbol, text []b
 		f, err := pe.Open(path)
 		require.NoError(t, err)
 		defer f.Close()
-		image := f.OptionalHeader.(*pe.OptionalHeader64).ImageBase
+		header, ok := f.OptionalHeader.(*pe.OptionalHeader64)
+		require.True(t, ok)
+		image := header.ImageBase
 		for _, s := range f.Symbols {
 			if s.SectionNumber > 0 {
 				section := f.Sections[s.SectionNumber-1]
@@ -124,6 +126,8 @@ func boundsImage(t *testing.T, goos, path string) (syms []boundsSymbol, text []b
 		base = f.Section("__text").Addr
 		text, err = f.Section("__text").Data()
 		require.NoError(t, err)
+	default:
+		t.Fatalf("unsupported test OS %q", goos)
 	}
 	slices.SortStableFunc(syms, func(a, b boundsSymbol) int { return cmp.Compare(a.addr, b.addr) })
 	return syms, text, base

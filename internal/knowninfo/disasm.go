@@ -36,24 +36,25 @@ func (k *KnownInfo) Disasm() error {
 			if strings.HasPrefix(fn.Name, "mapassign") || strings.HasPrefix(fn.Name, "panicBounds") || strings.HasPrefix(fn.Name, "panicIndex") {
 				helpers[fn.Addr] = fn.Name
 			}
-			if k.VersionFlag.Meq118 {
-				switch fn.Name {
-				case "memequal":
+			switch fn.Name {
+			case "memequal":
+				if k.VersionFlag.Meq118 {
 					equal = fn.Addr
-				case "memmove":
+				}
+			case "memmove":
+				if k.VersionFlag.Meq118 {
 					move = fn.Addr
 				}
-			}
-			if descriptors != nil {
-				switch fn.Name {
-				case "typeAssert", "interfaceSwitch", "wbMove", "typedmemmove", "gopanic", "throw", "block":
+			case "typeAssert", "interfaceSwitch", "wbMove", "typedmemmove", "gopanic", "throw", "block":
+				if descriptors != nil {
 					helpers[fn.Addr] = fn.Name
 				}
-			}
-			suffix := strings.TrimPrefix(fn.Name, "gcWriteBarrier")
-			if len(suffix) == 1 && suffix[0] >= '1' && suffix[0] <= '8' {
-				calls = append(calls, fn.Addr)
-				helpers[fn.Addr] = fn.Name
+			default:
+				suffix := strings.TrimPrefix(fn.Name, "gcWriteBarrier")
+				if len(suffix) == 1 && suffix[0] >= '1' && suffix[0] <= '8' {
+					calls = append(calls, fn.Addr)
+					helpers[fn.Addr] = fn.Name
+				}
 			}
 		}
 		e.SetNativeCalls(calls, equal, move, k.DictionaryCallees())
