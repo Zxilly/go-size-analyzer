@@ -119,6 +119,7 @@ func (k *KnownInfo) AnalyzeTypes() error {
 		return fmt.Errorf("type analysis itabs: %w", err)
 	}
 	k.findStaticInterfaces(md, typeAddrCache, itabs)
+	k.mapTables = k.mapTableLayouts(filtered, typesSection)
 
 	// Go 1.27 moved typelinks into a dedicated STYPE range, even when
 	// PE merges it into .rdata. Older runtime.types ranges can include

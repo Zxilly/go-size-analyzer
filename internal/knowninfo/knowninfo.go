@@ -40,6 +40,7 @@ type VersionFlag struct {
 }
 
 type KnownInfo struct {
+	mapTables    map[uint64]mapTableLayout
 	dictionaries *dictionaryFacts
 	runtime      runtimeInfo
 	Size         uint64
