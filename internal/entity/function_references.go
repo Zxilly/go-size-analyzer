@@ -17,6 +17,12 @@ type FunctionEvidence struct {
 
 const functionEvidenceLimit = 8
 
+// InstructionReferences visits the function's instruction evidence in
+// address order, without sorting a package's symbols or code ranges.
+func (f *Function) InstructionReferences(yield func(*Addr) bool) {
+	f.disasm.All(yield)
+}
+
 // RecordInlineReference shares an existing instruction reference with its
 // innermost inlined package. The physical function keeps its own reference.
 // Inlining alone establishes neither a definition nor a new byte range.

@@ -266,6 +266,7 @@ func analyzeNative(k *knowninfo.KnownInfo, options Options) ([]*entity.Section, 
 				return nil, nil, err
 			}
 		} else {
+			k.CollectStringTables()
 			analyzers = append(analyzers, entity.AnalyzerDisasm)
 		}
 	}
