@@ -51,7 +51,7 @@ func (k *KnownInfo) newFieldSliceTracer(arch string) *fieldSliceTracer {
 				region = r
 				regions++
 			}
-			if regions != 1 || region.Addr != fn.Addr || region.Size > fieldSliceMaxCode || !k.Sects.IsText(region.Addr, region.Size) {
+			if regions != 1 || region.Addr != fn.Addr || region.Size > disasm.FieldCodeLimit || !k.Sects.IsText(region.Addr, region.Size) {
 				return nil
 			}
 			code, err := k.Wrapper.ReadAddr(region.Addr, region.Size)
@@ -71,7 +71,7 @@ func (k *KnownInfo) newFieldSliceTracer(arch string) *fieldSliceTracer {
 }
 
 func (t *fieldSliceTracer) read(fn *entity.Function) []byte {
-	if fn.CodeSize > uint64(t.budget) {
+	if fn.CodeSize > disasm.FieldCodeLimit || fn.CodeSize > uint64(t.budget) {
 		return nil
 	}
 	code := t.code(fn)

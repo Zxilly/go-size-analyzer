@@ -1,6 +1,7 @@
 package knowninfo
 
 import (
+	"cmp"
 	"encoding/binary"
 	"log/slog"
 	"slices"
@@ -37,11 +38,19 @@ func (k *KnownInfo) CollectStringTables() {
 	c := &stringTableCollector{
 		stringTableReader: stringTableReader{
 			base: fields.Data, mask: mask,
-			read: k.Wrapper.ReadAddr, resolve: k.ResolveDataPointer, isString: k.stringTableTarget(fields), isElement: k.stringTableReadOnly(fields),
+			read: k.Wrapper.ReadAddr, resolve: k.ResolveDataPointer, isString: k.stringTableTarget(fields), isReadOnly: k.stringTableReadOnly(fields),
 		},
 		budget: stringTableMaxRefs,
 	}
-	for fn := range k.Deps.Functions {
+	// Trie traversal order varies. Spend the shared decoding and header
+	// budgets in address order so large inputs keep the same references.
+	functions := slices.SortedFunc(k.Deps.Functions, func(a, b *entity.Function) int {
+		if a.Addr != b.Addr {
+			return cmp.Compare(a.Addr, b.Addr)
+		}
+		return cmp.Compare(a.FullName, b.FullName)
+	})
+	for _, fn := range functions {
 		for ref := range fn.InstructionReferences {
 			c.observe(entity.AddrValue{Function: fn, AddrPos: *ref.AddrPos, SourceType: ref.SourceType})
 		}
@@ -126,9 +135,9 @@ type stringTableReader struct {
 	read     func(addr, size uint64) ([]byte, error)
 	resolve  func(raw, slot uint64) uint64
 	isString func(addr, size uint64) bool
-	// isElement applies to tables with a proven extent. The linker merges short
+	// isReadOnly applies to tables with a proven extent. The linker merges short
 	// strings with equal read-only data, such as GC masks outside go:string.
-	isElement func(addr, size uint64) bool
+	isReadOnly func(addr, size uint64) bool
 }
 
 // shape compares the GC mask at a slot with the expected pointer words.
@@ -192,6 +201,13 @@ func (r *stringTableReader) slice(slot uint64) (stringTableRange, bool) {
 	return stringTableRange{addr, 16 * count}, true
 }
 
+// The linker can reuse one byte of another read-only object for a single
+// character. A larger length outside a known go:string.* range could instead
+// be an unrelated count in a pointer/integer pair.
+func (r *stringTableReader) tableTarget(addr, size uint64) bool {
+	return r.isString(addr, size) || size == 1 && r.isReadOnly(addr, size)
+}
+
 // elements validates every element before returning any of them.
 func (r *stringTableReader) elements(table stringTableRange) ([]stringTableRange, bool) {
 	start := (table.addr - r.base) / 8
@@ -210,7 +226,7 @@ func (r *stringTableReader) elements(table stringTableRange) ([]stringTableRange
 		if u(buf[off:]) == 0 && u(buf[off+8:]) == 0 {
 			continue
 		}
-		s, ok := r.stringAt(buf[off:], table.addr+off, r.isElement)
+		s, ok := r.stringAt(buf[off:], table.addr+off, r.tableTarget)
 		if !ok {
 			return nil, false
 		}

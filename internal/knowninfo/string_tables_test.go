@@ -31,9 +31,9 @@ func newStringTableTest(mask []byte, data ...uint64) *stringTableCollector {
 				}
 				return mem[addr-stringTableTestBase:][:size], nil
 			},
-			resolve:   func(raw, _ uint64) uint64 { return raw },
-			isString:  func(addr, size uint64) bool { return addr >= stringTableTestText && addr+size <= 0xa000 },
-			isElement: func(addr, size uint64) bool { return addr >= stringTableTestText && addr+size <= 0xa000 },
+			resolve:    func(raw, _ uint64) uint64 { return raw },
+			isString:   func(addr, size uint64) bool { return addr >= stringTableTestText && addr+size <= 0xa000 },
+			isReadOnly: func(addr, size uint64) bool { return addr >= stringTableTestText && addr+size <= 0xa000 },
 		},
 		budget: 1 << 10,
 	}
@@ -186,4 +186,13 @@ func TestStringTablesEvidenceIsPerFunction(t *testing.T) {
 	c.flush()
 	require.Empty(t, c.uses)
 	require.Equal(t, 1, c.truncated)
+}
+
+func TestTableElementOutsideStringRange(t *testing.T) {
+	for _, size := range []uint64{1, 2, 8, 1024} {
+		c := newStringTableTest([]byte{1, 0}, stringTableTestText, size)
+		c.isString = func(uint64, uint64) bool { return false }
+		_, ok := c.elements(stringTableRange{stringTableTestBase, 16})
+		require.Equal(t, size == 1, ok)
+	}
 }

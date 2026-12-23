@@ -6,7 +6,8 @@ import (
 )
 
 const (
-	fieldCodeLimit  = 128 << 10
+	// FieldCodeLimit bounds the size of a single function before decoding.
+	FieldCodeLimit  = 128 << 10
 	fieldBlockLimit = 1024
 	fieldSlotLimit  = 512
 	fieldUseLimit   = 256
@@ -169,7 +170,7 @@ type fieldFlow struct {
 }
 
 func newFieldFlow(code []byte, pc uint64, arch string, runtimeCalls map[uint64]string) *fieldFlow {
-	if len(code) == 0 || len(code) > fieldCodeLimit || pc+uint64(len(code)) < pc {
+	if len(code) == 0 || len(code) > FieldCodeLimit || pc+uint64(len(code)) < pc {
 		return nil
 	}
 	f := &fieldFlow{runtimeCalls: runtimeCalls, index: make(map[fieldSymbol]uint32), escaped: fieldTop}
