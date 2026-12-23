@@ -72,6 +72,10 @@ func (f *fieldFlow) appendA64(ins uint32, pc uint64) bool {
 		return f.add(fieldOp{kind: fopBranch, value: branch, cond: cond, keepFlags: true})
 	case ins&0x7e000000 == 0x36000000: // TBZ, TBNZ
 		return f.add(fieldOp{kind: fopBranch, value: pc + uint64(signExtend(ins>>5&0x3fff, 14)*4), keepFlags: true})
+	case ins&0xffc00000 == 0xf9800000, ins&0xffe00c00 == 0xf8800000, ins&0xffe00c00 == 0xf8a00800:
+		// PRFM and PRFUM encode a prefetch operation in the destination
+		// field. They do not load a general register or change memory.
+		return f.add(fieldOp{keepFlags: true})
 	case ins&0x0a000000 == 0x08000000:
 		return f.appendMemoryA64(ins)
 	}

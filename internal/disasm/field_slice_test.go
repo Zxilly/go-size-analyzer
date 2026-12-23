@@ -25,3 +25,12 @@ func TestFieldSliceCallClobbers(t *testing.T) {
 		}
 	}
 }
+
+func TestFieldSlicePrefetch(t *testing.T) {
+	for _, ins := range []uint32{0xf9800020, 0xf8800020, 0xf8a26820} {
+		var f fieldFlow
+		if !f.appendA64(ins, 0) || len(f.ops) != 1 || f.ops[0] != (fieldOp{keepFlags: true}) {
+			t.Errorf("prefetch %#x changed state: %+v", ins, f.ops)
+		}
+	}
+}
