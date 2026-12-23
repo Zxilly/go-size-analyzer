@@ -1,18 +1,13 @@
-//go:build !wasm
-
 package knowninfo
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
-
-	"github.com/samber/lo"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/Zxilly/go-size-analyzer/internal/disasm"
 	"github.com/Zxilly/go-size-analyzer/internal/entity"
@@ -48,74 +43,81 @@ func (k *KnownInfo) Disasm() error {
 		e.SetRuntimeCalls(helpers, k.ResolveDataPointer)
 	}
 
-	type result struct {
-		ref disasm.PossibleStr
-		fn  *entity.Function
-	}
-
-	resultChan := make(chan result, 32)
-
-	resultProcess, resultDone := context.WithCancel(context.Background())
-
-	added := 0
-	throw := 0
-
-	go func() {
-		defer resultDone()
-		for r := range resultChan {
-			if !e.ValidateReference(r.ref) {
+	added, throw := 0, 0
+	consume := func(fn *entity.Function, refs []disasm.PossibleStr) {
+		for _, ref := range refs {
+			if !e.ValidateReference(ref) {
 				throw++
 				continue
 			}
 			added++
 
 			source := entity.AddrSourceDisasm
-			if r.ref.Jump {
+			if ref.Jump {
 				source = entity.AddrSourceJumpTable
-			} else if r.ref.Array {
+			} else if ref.Array {
 				source = entity.AddrSourceStaticArray
-				if r.ref.StringElements {
-					e.VisitArrayStrings(r.ref, func(addr, size uint64) { k.KnownAddr.InsertDisasm(addr, size, r.fn, source) })
+				if ref.StringElements {
+					e.VisitArrayStrings(ref, func(addr, size uint64) { k.KnownAddr.InsertDisasm(addr, size, fn, source) })
 				}
-			} else if r.ref.Read {
+			} else if ref.Read {
 				source = entity.AddrSourceStaticRead
-				k.RecordInterfaceLoad(r.ref.Addr, r.ref.Size, r.fn)
+				k.RecordInterfaceLoad(ref.Addr, ref.Size, fn)
 			}
-			k.KnownAddr.InsertDisasm(r.ref.Addr, r.ref.Size, r.fn, source)
+			k.KnownAddr.InsertDisasm(ref.Addr, ref.Size, fn, source)
 		}
-	}()
-
-	var (
-		maxWorkers = runtime.NumCPU()
-		eg         = errgroup.Group{}
-	)
-	eg.SetLimit(maxWorkers)
-
-	for fn := range k.Deps.Functions {
-		eg.Go(func() error {
-			for region := range fn.CodeRegions {
-				candidates := e.Extract(region.Addr, region.Addr+region.Size)
-				lo.ForEach(candidates, func(p disasm.PossibleStr, _ int) {
-					resultChan <- result{
-						ref: p,
-						fn:  fn,
-					}
-				})
-			}
-
-			return nil
-		})
 	}
-
-	if err = eg.Wait(); err != nil {
-		slog.Error(fmt.Sprintf("Disassemble functions failed: %v", err))
-		return err
-	}
-
-	close(resultChan)
-	<-resultProcess.Done()
+	k.extractFunctions(e, consume)
 
 	slog.Info(fmt.Sprintf("Disassemble functions done, took %s, added %d, throw %d", time.Since(startTime), added, throw))
 
 	return nil
+}
+
+// Batch references by code region and serialize updates to the evidence maps.
+// A single-threaded host (including the browser) needs no worker queues.
+func (k *KnownInfo) extractFunctions(e *disasm.Extractor, consume func(*entity.Function, []disasm.PossibleStr)) {
+	extract := func(fn *entity.Function, emit func(*entity.Function, []disasm.PossibleStr)) {
+		for region := range fn.CodeRegions {
+			if refs := e.Extract(region.Addr, region.Addr+region.Size); len(refs) > 0 {
+				emit(fn, refs)
+			}
+		}
+	}
+	workers := min(runtime.GOMAXPROCS(0), 16)
+	if workers == 1 {
+		for fn := range k.Deps.Functions {
+			extract(fn, consume)
+		}
+		return
+	}
+
+	type result struct {
+		fn   *entity.Function
+		refs []disasm.PossibleStr
+	}
+	jobs := make(chan *entity.Function, 4*workers)
+	results := make(chan result, 2*workers)
+	send := func(fn *entity.Function, refs []disasm.PossibleStr) {
+		results <- result{fn, refs}
+	}
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for fn := range jobs {
+				extract(fn, send)
+			}
+		})
+	}
+	go func() {
+		for fn := range k.Deps.Functions {
+			jobs <- fn
+		}
+		close(jobs)
+		wg.Wait()
+		close(results)
+	}()
+	for r := range results {
+		consume(r.fn, r.refs)
+	}
 }
