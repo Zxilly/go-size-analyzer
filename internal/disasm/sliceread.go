@@ -27,10 +27,10 @@ const sliceReadBudget = 1 << 16
 // the registers that a loop does not write. A function that cannot be decoded
 // completely, or that has an indirect jump, yields nothing.
 func SliceReadReferences(code []byte, pc uint64, arch string, calls map[uint64]string) []PossibleStr {
-	return sliceReadReferences(code, pc, arch, calls, nil)
+	return traceSliceReads(code, pc, arch, calls, nil)
 }
 
-func sliceReadReferences(code []byte, pc uint64, arch string, calls map[uint64]string, header func(uint64) bool) []PossibleStr {
+func traceSliceReads(code []byte, pc uint64, arch string, calls map[uint64]string, header func(uint64) bool) []PossibleStr {
 	if len(code) == 0 || len(code) > descriptorCodeLimit || pc+uint64(len(code)) < pc {
 		return nil
 	}
