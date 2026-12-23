@@ -141,3 +141,12 @@ func TestCompiledInitSlices(t *testing.T) {
 		})
 	}
 }
+
+func TestInitSliceBudget(t *testing.T) {
+	// A large function cannot be skipped to keep analyzing smaller ones.
+	k := new(KnownInfo)
+	budget := uint64(10)
+	assert.Nil(t, k.initSliceCode(&entity.Function{CodeSize: 11}, &budget))
+	assert.Zero(t, budget)
+	assert.Nil(t, k.initSliceCode(&entity.Function{CodeSize: 1}, &budget))
+}
