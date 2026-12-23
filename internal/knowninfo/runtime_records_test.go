@@ -208,11 +208,13 @@ func TestRuntimeRecordVersions(t *testing.T) {
 	} {
 		assert.Equal(t, want, goMinorVersion(name), name)
 	}
-	for minor, encoded := range map[int]uint64{24: 0x1234, 25: 0x1234 << 16, 27: 0x1234 << 16, 28: 0x1234} {
+	for minor, encoded := range map[int]uint64{24: 0x1234, 25: 0x1234 << 16, 27: 0x1234 << 16, 28: 1<<63 | 0x1234<<16} {
 		pc, ok := wasmFuncPC(minor)(encoded)
 		assert.True(t, ok)
 		assert.Equal(t, uint64(0x1234), pc, "go1.%d", minor)
 	}
 	_, ok := wasmFuncPC(27)(0x1234<<16 | 1)
 	assert.False(t, ok, "a block inside a function is not a function value")
+	_, ok = wasmFuncPC(28)(0x1234 << 16)
+	assert.False(t, ok, "Go 1.28 sets the top bit")
 }

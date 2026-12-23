@@ -370,13 +370,20 @@ func goMinorVersion(name string) int {
 }
 
 // wasmFuncPC returns the conversion from a code pointer stored in linear memory
-// to a pclntab entry. Pointers hold PC_F<<16 up to Go 1.27, while pclntab holds
-// PC_F since Go 1.25. Go 1.28 uses the same value in both places.
+// to a pclntab entry. Pointers hold PC_F<<16, and Go 1.28 also sets the top bit.
+// The pclntab holds the same value up to Go 1.24, and PC_F alone since Go 1.25.
 func wasmFuncPC(minor int) func(uint64) (uint64, bool) {
-	if minor < 25 || minor > 27 {
+	var base uint64
+	switch {
+	case minor < 25:
 		return directFuncPC
+	case minor >= 28:
+		base = 1 << 63
+	default:
 	}
-	return func(pc uint64) (uint64, bool) { return pc >> 16, pc&0xffff == 0 }
+	return func(pc uint64) (uint64, bool) {
+		return (pc - base) >> 16, pc >= base && pc&0xffff == 0
+	}
 }
 
 func directFuncPC(pc uint64) (uint64, bool) { return pc, true }
@@ -404,7 +411,8 @@ func (k *KnownInfo) AnalyzeRuntimeRecords() {
 		order: order, ptr: uint64(ptr), limit: k.Size, minor: minor,
 	}
 	_, isWasm := k.Wrapper.(*wrapper.WasmWrapper)
-	if isWasm {
+	if isWasm && ptr == 8 {
+		// wasm32 stores logical PCs directly.
 		r.funcPC = wasmFuncPC(minor)
 	}
 
