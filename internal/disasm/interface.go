@@ -16,6 +16,7 @@ import (
 type PossibleStr struct {
 	Addr, Size     uint64
 	TypeAddr       uint64
+	DictCallee     uint64        // shaped function receiving Addr, pending a verified use
 	PC             uint64        // instruction accessing a static object, if known
 	Helper         RuntimeHelper // runtime call pending descriptor or type validation
 	Header         bool

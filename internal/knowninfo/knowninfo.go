@@ -40,12 +40,13 @@ type VersionFlag struct {
 }
 
 type KnownInfo struct {
-	runtime   runtimeInfo
-	Size      uint64
-	BuildInfo *gore.BuildInfo
-	Sects     *entity.Store
-	Deps      *Dependencies
-	KnownAddr *entity.KnownAddr
+	dictionaries *dictionaryFacts
+	runtime      runtimeInfo
+	Size         uint64
+	BuildInfo    *gore.BuildInfo
+	Sects        *entity.Store
+	Deps         *Dependencies
+	KnownAddr    *entity.KnownAddr
 
 	GoStringSymbol *entity.AddrPos
 

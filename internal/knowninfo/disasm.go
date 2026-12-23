@@ -56,7 +56,7 @@ func (k *KnownInfo) Disasm() error {
 				helpers[fn.Addr] = fn.Name
 			}
 		}
-		e.SetNativeCalls(calls, equal, move)
+		e.SetNativeCalls(calls, equal, move, k.DictionaryCallees())
 		e.SetRuntimeCalls(helpers, k.ResolveDataPointer)
 	}
 
@@ -64,6 +64,10 @@ func (k *KnownInfo) Disasm() error {
 	added, throw := 0, 0
 	consume := func(fn *entity.Function, refs []disasm.PossibleStr) {
 		for _, ref := range refs {
+			if ref.DictCallee != 0 {
+				k.RecordDictionaryArg(fn, ref.DictCallee, ref.Addr)
+				continue
+			}
 			if ref.Helper != disasm.NoHelper {
 				ref.Size = descriptors.resolveRef(ref)
 				ref.Copy = ref.Helper == disasm.WBMove || ref.Helper == disasm.TypedMemMove
@@ -96,6 +100,7 @@ func (k *KnownInfo) Disasm() error {
 		}
 	}
 	k.extractFunctions(e, consume)
+	k.CollectDictionaries()
 
 	slog.Info(fmt.Sprintf("Disassemble functions done, took %s, added %d, throw %d", time.Since(startTime), added, throw))
 

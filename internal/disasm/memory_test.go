@@ -25,11 +25,11 @@ func TestStaticMemoryOperands(t *testing.T) {
 				size = 32
 			}
 			e := Extractor{goarch: tt.arch}
-			e.SetNativeCalls(nil, tt.call, 0)
+			e.SetNativeCalls(nil, tt.call, 0, nil)
 			require.Contains(t, e.extractor(code, 0), PossibleStr{Addr: 0x1000, Size: size, Read: true})
-			e.SetNativeCalls(nil, 0, tt.call)
+			e.SetNativeCalls(nil, 0, tt.call, nil)
 			require.Contains(t, e.extractor(code, 0), PossibleStr{Addr: 0x1000, Size: size, Copy: true})
-			e.SetNativeCalls(nil, 0, tt.call+4)
+			e.SetNativeCalls(nil, 0, tt.call+4, nil)
 			for _, ref := range e.extractor(code, 0) {
 				require.False(t, ref.Copy || ref.Read)
 			}
@@ -49,4 +49,25 @@ func TestMemoryOperandsRejectDynamicLengthAndDestination(t *testing.T) {
 	require.Empty(t, s.result)
 	s.memoryOperands(arm64ABI[:], false)
 	require.Contains(t, s.result, PossibleStr{Addr: 100, Size: 8, Read: true})
+}
+
+func TestDictionaryOperands(t *testing.T) {
+	for _, tt := range []struct {
+		arch, code string
+	}{
+		{"amd64", "488d1df90f0000e8f41f0000"}, // LEAQ src(SB), BX; CALL
+		{"amd64", "488d1df90f0000e9f41f0000"}, // tail jump
+		{"arm64", "010000b0ff070094"},         // ADRP src(SB), R1; BL
+		{"arm64", "010000b0ff070014"},         // tail branch
+	} {
+		code, err := hex.DecodeString(tt.code)
+		require.NoError(t, err)
+		e := Extractor{goarch: tt.arch}
+		e.SetNativeCalls(nil, 0, 0, map[uint64]uint8{0x2000: 1})
+		require.Contains(t, e.extractor(code, 0), PossibleStr{Addr: 0x1000, DictCallee: 0x2000}, tt.arch)
+		e.SetNativeCalls(nil, 0, 0, map[uint64]uint8{0x2000: 0})
+		for _, ref := range e.extractor(code, 0) {
+			require.Zero(t, ref.DictCallee)
+		}
+	}
 }

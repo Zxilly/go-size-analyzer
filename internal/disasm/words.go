@@ -131,7 +131,20 @@ func (s *wordTracker) candidates() []PossibleStr {
 	return out
 }
 
-type memoryCalls struct{ equal, move uint64 }
+type nativeCalls struct {
+	equal, move uint64
+	dict        map[uint64]uint8
+}
+
+// The compiler supplies an extra ABIInternal argument to shaped functions.
+// The callee's loads still have to prove that this is a nonempty dictionary.
+func (s *wordTracker) dictionaryOperand(abi []int, target uint64, calls nativeCalls) {
+	if index, ok := calls.dict[target]; ok && int(index) < len(abi) {
+		if a := s.get(abi[index]); a.kind == wordAddress && a.value != 0 && a.value%8 == 0 {
+			s.result[PossibleStr{Addr: a.value, DictCallee: target}] = struct{}{}
+		}
+	}
+}
 
 // runtime.memequal and runtime.memmove both take two pointers and a
 // byte count. Only the second argument of memmove is a source. Do not
