@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 
 	"github.com/ZxillyFork/gore"
+
+	"github.com/Zxilly/go-size-analyzer/internal/wrapper"
 )
 
 // RuntimeData holds additional moduledata fields not exposed by GoRE.
@@ -30,6 +32,11 @@ func (k *KnownInfo) RuntimeData() (RuntimeData, bool) {
 }
 
 func (k *KnownInfo) ResolveDataPointer(raw, slot uint64) uint64 {
+	// The raw word is already available. Avoid a second read through the
+	// Mach-O decoder's shared seek position in disassembly workers.
+	if m, ok := k.Wrapper.(*wrapper.MachoWrapper); ok && raw != 0 {
+		return m.SlidePointer(raw)
+	}
 	if k.runtime.md == nil {
 		return raw
 	}

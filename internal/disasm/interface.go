@@ -20,6 +20,7 @@ type PossibleStr struct {
 	TypeAddr       uint64
 	Copy           bool
 	Read           bool
+	Jump           bool
 	Array          bool
 	StringElements bool
 }
@@ -102,7 +103,7 @@ func (e *Extractor) Validate(addr, size uint64) bool {
 }
 
 func (e *Extractor) ValidateReference(p PossibleStr) bool {
-	if !p.Copy && !p.Read && !p.Array {
+	if !p.Copy && !p.Read && !p.Array && !p.Jump {
 		return e.Validate(p.Addr, p.Size)
 	}
 	return p.Size > 0 && p.Size <= e.size && p.Addr+p.Size >= p.Addr && e.dataCheck != nil && e.dataCheck(p.Addr, p.Size)
@@ -117,6 +118,9 @@ func (e *Extractor) Extract(start, end uint64) []PossibleStr {
 	code := e.text[start-e.textStart : end-e.textStart]
 
 	refs := e.Resolve(e.extractor(code, start))
+	if e.raw != nil {
+		refs = append(refs, JumpReferences(code, start, e.goarch, e.raw.ReadAddr, e.resolvePointer)...)
+	}
 	if lookup, ok := ScalarLookup(code, start, e.goarch); ok {
 		refs = append(refs, lookup)
 	}

@@ -21,6 +21,7 @@ const (
 	AddrSourceDisasm          AddrSourceType = "disasm"
 	AddrSourceDwarf           AddrSourceType = "dwarf"
 	AddrSourceTyp             AddrSourceType = "type"
+	AddrSourceJumpTable       AddrSourceType = "jump_table"
 	AddrSourceStaticArray     AddrSourceType = "static_array"
 	AddrSourceStaticCopy      AddrSourceType = "static_copy"
 	AddrSourceStaticRead      AddrSourceType = "static_read"

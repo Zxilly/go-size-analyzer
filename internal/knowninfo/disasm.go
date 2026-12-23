@@ -70,7 +70,9 @@ func (k *KnownInfo) Disasm() error {
 			added++
 
 			source := entity.AddrSourceDisasm
-			if r.ref.Array {
+			if r.ref.Jump {
+				source = entity.AddrSourceJumpTable
+			} else if r.ref.Array {
 				source = entity.AddrSourceStaticArray
 				if r.ref.StringElements {
 					e.VisitArrayStrings(r.ref, func(addr, size uint64) { k.KnownAddr.InsertDisasm(addr, size, r.fn, source) })

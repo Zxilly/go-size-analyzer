@@ -82,7 +82,7 @@ func sourceEvidence(source AddrSourceType, boundary string) (role, resolvedBound
 		return AddrRoleDefinition, "declared"
 	case AddrSourceGoPclntab, AddrSourceTyp:
 		return AddrRoleDefinition, "encoded"
-	case AddrSourceStaticRead, AddrSourceStaticCopy, AddrSourceStaticArray:
+	case AddrSourceStaticRead, AddrSourceStaticCopy, AddrSourceStaticArray, AddrSourceJumpTable:
 		return AddrRoleReference, "instruction"
 	case AddrSourceDisasm, AddrSourceStaticHeader:
 		return AddrRoleReference, "heuristic"

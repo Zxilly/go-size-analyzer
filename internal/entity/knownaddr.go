@@ -181,7 +181,7 @@ func (f *KnownAddr) InsertDisasm(entry uint64, size uint64, fn *Function, source
 	// data object. String heuristics still reject overlapping symbols, where
 	// pointer-shaped metadata could otherwise be mistaken for string contents.
 	typ, ok := f.SymbolCovHas(entry, size)
-	exactAccess := cur.SourceType == AddrSourceStaticCopy || cur.SourceType == AddrSourceStaticRead || cur.SourceType == AddrSourceStaticArray
+	exactAccess := cur.SourceType == AddrSourceStaticCopy || cur.SourceType == AddrSourceStaticRead || cur.SourceType == AddrSourceStaticArray || cur.SourceType == AddrSourceJumpTable
 	if ok && (typ != AddrTypeData || !exactAccess) {
 		if typ != AddrTypeData {
 			slog.Debug(fmt.Sprintf("disasm addr %x size %x overlaps symbol of type %s, dropped", entry, size, typ))
