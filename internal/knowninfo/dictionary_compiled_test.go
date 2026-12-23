@@ -101,7 +101,7 @@ func dictionaryTruths(t *testing.T, path string) map[uint64][]dictionaryTruth {
 	return truths
 }
 
-func loadDictionaryInfo(t *testing.T, path string, symbols bool) *KnownInfo {
+func loadNativeInfo(t testing.TB, path string, symbols bool) *KnownInfo {
 	t.Helper()
 	f, err := utils.OpenBinary(path)
 	require.NoError(t, err)
@@ -153,7 +153,7 @@ func TestCompiledDictionaries(t *testing.T) {
 			require.NoError(t, err, "%s", output)
 			path := filepath.Join(dir, "binary")
 
-			k := loadDictionaryInfo(t, path, target.symbols)
+			k := loadNativeInfo(t, path, target.symbols)
 			callees := k.findDictionaryCallees()
 			require.NotEmpty(t, callees)
 			require.NoError(t, k.Disasm())

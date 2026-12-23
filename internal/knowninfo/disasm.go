@@ -28,38 +28,7 @@ func (k *KnownInfo) Disasm() error {
 		return err
 	}
 	descriptors := k.helperData()
-	if runtimePkg, ok := k.Deps.GetPackage("runtime"); ok {
-		var calls []uint64
-		var equal, move uint64
-		helpers := make(map[uint64]string)
-		for fn := range runtimePkg.Functions {
-			if strings.HasPrefix(fn.Name, "mapassign") || strings.HasPrefix(fn.Name, "panicBounds") || strings.HasPrefix(fn.Name, "panicIndex") {
-				helpers[fn.Addr] = fn.Name
-			}
-			switch fn.Name {
-			case "memequal":
-				if k.VersionFlag.Meq118 {
-					equal = fn.Addr
-				}
-			case "memmove":
-				if k.VersionFlag.Meq118 {
-					move = fn.Addr
-				}
-			case "typeAssert", "interfaceSwitch", "wbMove", "typedmemmove", "gopanic", "throw", "block":
-				if descriptors != nil {
-					helpers[fn.Addr] = fn.Name
-				}
-			default:
-				suffix := strings.TrimPrefix(fn.Name, "gcWriteBarrier")
-				if len(suffix) == 1 && suffix[0] >= '1' && suffix[0] <= '8' {
-					calls = append(calls, fn.Addr)
-					helpers[fn.Addr] = fn.Name
-				}
-			}
-		}
-		e.SetNativeCalls(calls, equal, move, k.DictionaryCallees())
-		e.SetRuntimeCalls(helpers, k.ResolveDataPointer)
-	}
+	k.configureNativeCalls(e, descriptors != nil)
 
 	inline := k.inlineReferences()
 	added, throw := 0, 0
@@ -106,6 +75,43 @@ func (k *KnownInfo) Disasm() error {
 	slog.Info(fmt.Sprintf("Disassemble functions done, took %s, added %d, throw %d", time.Since(startTime), added, throw))
 
 	return nil
+}
+
+// Resolve the runtime and shaped function entry points once per binary.
+// The extractor only reads these maps while decoding functions in parallel.
+func (k *KnownInfo) configureNativeCalls(e *disasm.Extractor, hasDescriptors bool) {
+	if runtimePkg, ok := k.Deps.GetPackage("runtime"); ok {
+		var calls []uint64
+		var equal, move uint64
+		helpers := make(map[uint64]string)
+		for fn := range runtimePkg.Functions {
+			if strings.HasPrefix(fn.Name, "mapassign") || strings.HasPrefix(fn.Name, "panicBounds") || strings.HasPrefix(fn.Name, "panicIndex") {
+				helpers[fn.Addr] = fn.Name
+			}
+			switch fn.Name {
+			case "memequal":
+				if k.VersionFlag.Meq118 {
+					equal = fn.Addr
+				}
+			case "memmove":
+				if k.VersionFlag.Meq118 {
+					move = fn.Addr
+				}
+			case "typeAssert", "interfaceSwitch", "wbMove", "typedmemmove", "gopanic", "throw", "block":
+				if hasDescriptors {
+					helpers[fn.Addr] = fn.Name
+				}
+			default:
+				suffix := strings.TrimPrefix(fn.Name, "gcWriteBarrier")
+				if len(suffix) == 1 && suffix[0] >= '1' && suffix[0] <= '8' {
+					calls = append(calls, fn.Addr)
+					helpers[fn.Addr] = fn.Name
+				}
+			}
+		}
+		e.SetNativeCalls(calls, equal, move, k.DictionaryCallees())
+		e.SetRuntimeCalls(helpers, k.ResolveDataPointer)
+	}
 }
 
 // Batch references by code region and serialize updates to the evidence maps.
