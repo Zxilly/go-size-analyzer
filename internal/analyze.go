@@ -188,6 +188,7 @@ func analyzeWasm(k *knowninfo.KnownInfo, options Options) ([]*entity.Section, []
 		analyzers = append(analyzers, entity.AnalyzerDisasm)
 	}
 	k.AnalyzeInterfaceReferences()
+	k.AnalyzeRuntimeRecords()
 	k.Deps.FinishLoad(options.Imports)
 	utils.WaitDebugger("All analyzers and deps done")
 	k.Deps.ClearCaches()
@@ -271,6 +272,7 @@ func analyzeNative(k *knowninfo.KnownInfo, options Options) ([]*entity.Section, 
 	// DWARF, symbol, type, pclntab-meta, and disasm analyzers can all create
 	// new packages, so materialize the package tree only after they have all completed.
 	k.AnalyzeInterfaceReferences()
+	k.AnalyzeRuntimeRecords()
 	k.Deps.FinishLoad(options.Imports)
 	utils.WaitDebugger("All analyzers and deps done")
 	k.Deps.ClearCaches()
