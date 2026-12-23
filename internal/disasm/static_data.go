@@ -2,6 +2,12 @@ package disasm
 
 import "encoding/binary"
 
+// SetSliceCheck enables loop-based slice recovery with independent checks
+// of the header layout and the storage occupied by its elements.
+func (e *Extractor) SetSliceCheck(check func(header, addr, size uint64) bool) {
+	e.sliceCheck = check
+}
+
 // SetRuntimeCalls supplies the known entry points used to verify compiler
 // lowering patterns. The maps and resolver are immutable during extraction.
 func (e *Extractor) SetRuntimeCalls(calls map[uint64]string, resolve func(uint64, uint64) uint64) {

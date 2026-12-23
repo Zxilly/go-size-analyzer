@@ -95,6 +95,9 @@ func sliceStepX86(t *sliceTracker, code []byte, pc uint64, writes uint32) {
 		return
 	case x86asm.TEST:
 		t.compared = false
+		if t.rangeSteps != nil && inst.DataSize == 64 && xok && yok && x == y {
+			t.compare(x, sliceConst(0))
+		}
 		return
 	default:
 	}

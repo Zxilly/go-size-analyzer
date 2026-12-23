@@ -235,7 +235,8 @@ type sliceTracker struct {
 	accesses map[SliceAccess]uint32
 	calls    map[SliceCall]struct{}
 	// repeated holds further indexes that proved an access already found.
-	repeated []sliceIndexed
+	repeated   []sliceIndexed
+	rangeSteps map[uint32]*sliceReadStep // optional pointer and length inductions
 }
 
 type sliceIndexed struct {
@@ -355,6 +356,15 @@ func (t *sliceTracker) guard(cond sliceCond) {
 }
 
 func (t *sliceTracker) access(at sliceValue, size uint64) {
+	if t.rangeSteps != nil && at.b == 0 && at.ma == 1 && size != 0 {
+		if step := t.rangeSteps[at.a]; step != nil {
+			if at.c > maxSliceStride || size > maxSliceStride-at.c {
+				step.bad = true
+			} else {
+				step.width = max(step.width, at.c+size)
+			}
+		}
+	}
 	if at.a == 0 || at.b == 0 || size == 0 || len(t.guards) == 0 {
 		return
 	}

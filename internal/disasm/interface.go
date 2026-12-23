@@ -52,6 +52,7 @@ type Extractor struct {
 	validators     []validator   // validators for possible strings
 	extractor      extractorFunc // disassembler function for goarch
 	dataCheck      func(addr, size uint64) bool
+	sliceCheck     func(header, addr, size uint64) bool
 	runtimeCalls   map[uint64]string
 	resolvePointer func(raw, slot uint64) uint64
 }
@@ -147,7 +148,8 @@ func (e *Extractor) Extract(start, end uint64) []PossibleStr {
 		ref.Check = CheckSliceTable
 		refs = append(refs, ref)
 	}
-	for _, a := range ArrayReferences(code, start, e.goarch, e.runtimeCalls) {
+	arrays := ArrayReferences(code, start, e.goarch, e.runtimeCalls)
+	for _, a := range arrays {
 		if a.Header {
 			var ok bool
 			a, ok = e.resolveSlice(a)
@@ -157,6 +159,19 @@ func (e *Extractor) Extract(start, end uint64) []PossibleStr {
 		}
 		if e.ValidateReference(a) {
 			refs = append(refs, a)
+		}
+	}
+	if e.sliceCheck != nil {
+	nextHeader:
+		for _, candidate := range SliceReadReferences(code, start, e.goarch, e.runtimeCalls) {
+			for _, a := range arrays {
+				if a.Header && a.Addr == candidate.Addr {
+					continue nextHeader
+				}
+			}
+			if a, ok := e.resolveSlice(candidate); ok && e.sliceCheck(candidate.Addr, a.Addr, a.Size) {
+				refs = append(refs, a)
+			}
 		}
 	}
 	return refs

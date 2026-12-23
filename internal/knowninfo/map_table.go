@@ -138,15 +138,23 @@ func (k *KnownInfo) mapTableArrays(slot uint64, layout mapTableLayout) []disasm.
 		}
 		addr := k.ResolveDataPointer(ptr, obj+uint64(off))
 		size := length * stride
-		if addr < noptr.Address || addr-noptr.Address > noptr.Length-size || size > ^uint64(0)-addr || !k.Sects.IsData(addr, size) {
+		if !k.sliceBackingFits(noptr, addr, size) {
 			return nil
-		}
-		if _, overlap := k.KnownAddr.SymbolCovHas(addr, size); overlap {
-			if sym, ok := k.KnownAddr.SymbolAddrSpace.Get(addr); !ok || sym.Size != size {
-				return nil
-			}
 		}
 		out = append(out, disasm.PossibleStr{Addr: addr, Size: size, Array: true})
 	}
 	return out
+}
+
+// sliceBackingFits restricts inferred arrays to the pointer-free data
+// segment. A known symbol boundary takes precedence over inferred sizes.
+func (k *KnownInfo) sliceBackingFits(noptr gore.ModuleDataSection, addr, size uint64) bool {
+	if size == 0 || addr < noptr.Address || size > noptr.Length || addr-noptr.Address > noptr.Length-size || size > ^uint64(0)-addr || !k.Sects.IsData(addr, size) {
+		return false
+	}
+	if _, overlap := k.KnownAddr.SymbolCovHas(addr, size); overlap {
+		sym, ok := k.KnownAddr.SymbolAddrSpace.Get(addr)
+		return ok && sym.Size == size
+	}
+	return true
 }

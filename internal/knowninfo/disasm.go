@@ -87,6 +87,20 @@ func (k *KnownInfo) Disasm() error {
 // Resolve the runtime and shaped function entry points once per binary.
 // The extractor only reads these maps while decoding functions in parallel.
 func (k *KnownInfo) configureNativeCalls(e *disasm.Extractor, hasDescriptors bool) {
+	if k.runtime.md != nil && len(k.DataMask()) != 0 && !k.domainUnchecked() {
+		data, noptr := k.runtime.md.Data(), k.runtime.md.NoPtrData()
+		mask := k.DataMask()
+		e.SetSliceCheck(func(header, addr, size uint64) bool {
+			if header < data.Address || header%8 != 0 || data.Length < 24 || header-data.Address > data.Length-24 {
+				return false
+			}
+			i := (header - data.Address) / 8
+			if i+3 > uint64(len(mask)) || mask[i] == 0 || mask[i+1] != 0 || mask[i+2] != 0 {
+				return false
+			}
+			return k.sliceBackingFits(noptr, addr, size)
+		})
+	}
 	if runtimePkg, ok := k.Deps.GetPackage("runtime"); ok {
 		var calls []uint64
 		var equal, move uint64
