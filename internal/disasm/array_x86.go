@@ -1,0 +1,176 @@
+package disasm
+
+import (
+	"bytes"
+
+	"golang.org/x/arch/x86/x86asm"
+)
+
+func arrayCandidateX86(code []byte, pc uint64, calls map[uint64]string) bool {
+	// Reject functions without a matching runtime call before decoding.
+	var hasBounds bool
+	for i := 0; i+5 <= len(code); {
+		n := bytes.IndexByte(code[i:], 0xe8)
+		if n < 0 || i+n+5 > len(code) {
+			break
+		}
+		i += n + 1
+		name := calls[pc+uint64(i+4)+uint64(int32(arrayLE.Uint32(code[i:])))]
+		if name == "" {
+			continue
+		}
+		if mapAssign(name) {
+			// The loop starts with XOR reg,reg; JMP compare.
+			for j := max(i-160, 0); j+2 < i; j++ {
+				if code[j] == 0x31 && (code[j+2] == 0xeb || code[j+2] == 0xe9) {
+					return true
+				}
+			}
+		}
+		hasBounds = hasBounds || isBoundsCall(name)
+	}
+	if !hasBounds {
+		return false
+	}
+	// Look for MOVQ global(SB),reg followed by a second MOVQ or a
+	// comparison. The full decoder below checks instruction boundaries.
+	for i := 0; i+10 < len(code); {
+		n := bytes.IndexByte(code[i:], 0x8b)
+		if n < 0 {
+			break
+		}
+		i += n + 1
+		if i >= 2 && i+8 < len(code) && code[i-2]&0xfb == 0x48 && code[i]&0xc7 == 5 &&
+			(code[i+6] == 0x39 || code[i+6] == 0x3b || code[i+6] == 0x8b && code[i+7]&0xc7 == 5) {
+			return true
+		}
+	}
+	return false
+}
+
+func arrayDecodeX86(ops []arrayOp, code []byte, pc uint64) []arrayOp {
+	for len(code) > 0 {
+		inst, err := x86asm.Decode(code, 64)
+		if err != nil || inst.Len == 0 || inst.Op == 0 {
+			break
+		}
+		op := arrayOp{pc: pc}
+		pc += uint64(inst.Len)
+		code = code[inst.Len:]
+		dst, src := inst.Args[0], inst.Args[1]
+		op.dst = uint8(x86Register(dst) + 1)
+		reg := uint8(x86Register(src) + 1)
+		imm, _ := src.(x86asm.Imm)
+		switch inst.Op {
+		case x86asm.JMP, x86asm.JL, x86asm.JGE, x86asm.JAE, x86asm.JBE, x86asm.CALL:
+			if rel, ok := dst.(x86asm.Rel); ok {
+				op.addr = pc + uint64(rel)
+				switch inst.Op {
+				case x86asm.JMP:
+					op.kind = arrayJump
+				case x86asm.JL:
+					op.kind = arrayLT
+				case x86asm.JGE:
+					op.kind = arrayGE
+				case x86asm.JAE:
+					op.kind = arrayHS
+				case x86asm.JBE:
+					op.kind = arrayLS
+				case x86asm.CALL:
+					op.kind = arrayCall
+				}
+			}
+		case x86asm.CMP:
+			op.base = op.dst
+			if inst.DataSize == 64 {
+				if _, ok := src.(x86asm.Imm); ok {
+					op.kind = arrayCmpN
+					op.addr = uint64(imm)
+				} else if reg != 0 && op.base != 0 {
+					op.kind = arrayCmp
+					op.index = reg
+				}
+			}
+		case x86asm.INC:
+			if inst.DataSize == 64 {
+				op.kind = arrayInc
+				op.base = op.dst
+			}
+		case x86asm.NOP:
+			op.kind = arrayPass
+		case x86asm.XOR:
+			if op.dst != 0 && op.dst == reg {
+				op.kind = arrayZero
+			}
+		case x86asm.SHL:
+			if inst.DataSize == 64 && imm > 0 && imm <= 6 {
+				op.kind = arrayShift
+				op.base = op.dst
+				op.scale = 1 << imm
+			}
+		case x86asm.SHR, x86asm.SAR:
+			if op.dst != 0 {
+				op.kind = arrayClear
+			}
+		case x86asm.ADD:
+			if inst.DataSize == 64 && reg != 0 && op.dst != 0 {
+				op.kind = arrayAdd
+				op.base = op.dst
+				op.index = reg
+				op.scale = 1
+			}
+		case x86asm.LEA, x86asm.MOV, x86asm.MOVSXD, x86asm.MOVZX, x86asm.MOVSX, x86asm.MOVUPS, x86asm.MOVDQU:
+			switch mem := src.(type) {
+			case x86asm.Mem:
+				if mem.Segment != 0 || inst.AddrSize != 64 {
+					break
+				}
+				switch {
+				case mem.Base == x86asm.RIP && mem.Index == 0 && inst.DataSize == 64:
+					op.addr = pc + uint64(int32(mem.Disp))
+					if inst.Op == x86asm.LEA {
+						op.kind = arrayAddress
+					} else if inst.Op == x86asm.MOV {
+						op.kind = arrayGlobal
+					}
+				case mem.Base == x86asm.RSP && mem.Index == 0:
+					op.kind = arrayClear
+					if inst.Op == x86asm.MOV && inst.DataSize == 64 {
+						op.kind = arrayRestore
+						op.addr = uint64(mem.Disp)
+					}
+				default:
+					op.base = uint8(x86Register(mem.Base) + 1)
+					op.index = uint8(x86Register(mem.Index) + 1)
+					op.addr = uint64(mem.Disp)
+					op.scale = mem.Scale
+					if inst.Op == x86asm.LEA {
+						if inst.DataSize == 64 && mem.Disp == 0 {
+							op.kind = arrayAdd
+						}
+					} else if inst.MemBytes > 0 {
+						op.kind = arrayLoad
+						op.width = uint8(inst.MemBytes)
+					}
+				}
+			case x86asm.Reg:
+				if m, ok := dst.(x86asm.Mem); ok {
+					op.kind = arrayPass
+					if inst.Op == x86asm.MOV && m.Base == x86asm.RSP && m.Index == 0 && inst.DataSize == 64 {
+						op.kind = arraySpill
+						op.addr = uint64(m.Disp)
+						op.dst = reg
+					}
+				} else if op.dst != 0 {
+					op.kind = arrayClear
+					if inst.Op == x86asm.MOV && inst.DataSize == 64 {
+						op.kind = arrayMove
+						op.base = reg
+					}
+				}
+			}
+		}
+		ops = append(ops, op)
+	}
+	return ops
+}

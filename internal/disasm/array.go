@@ -1,0 +1,364 @@
+package disasm
+
+import (
+	"encoding/binary"
+	"strings"
+)
+
+// ArrayReferences finds the arrays read by compiler-generated map literal
+// loops and checked global slice indexing. A Header result identifies a
+// slice variable; its Size is the element stride, pending header validation.
+// Other results name a statically addressed array and give a byte count.
+func ArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]string) []PossibleStr {
+	if len(calls) == 0 || len(code) < 20 || len(code) > 128<<10 || pc+uint64(len(code)) < pc {
+		return nil
+	}
+	// Only decode candidate functions. Most do not have a global slice
+	// load or a loop that calls mapassign.
+	var ops []arrayOp
+	var scratch [128]arrayOp
+	switch arch {
+	case "amd64":
+		if !arrayCandidateX86(code, pc, calls) {
+			return nil
+		}
+		ops = arrayDecodeX86(scratch[:0], code, pc)
+	case "arm64":
+		if !arrayCandidateARM(code, pc, calls) {
+			return nil
+		}
+		ops = arrayDecodeARM(scratch[:0], code, pc)
+	default:
+		return nil
+	}
+	var refs []PossibleStr
+	for i, op := range ops {
+		switch op.kind {
+		case arrayZero:
+			if i+1 < len(ops) && ops[i+1].kind == arrayJump {
+				refs = mapArrays(ops, i, calls, arch, refs)
+			}
+		case arrayGlobal:
+			if ref, ok := sliceArray(ops, i, calls); ok {
+				refs = append(refs, ref)
+			}
+		}
+	}
+	return refs
+}
+
+// These are the limited operations needed for the two patterns. Registers
+// use one-based indices; zero means absent. addr holds a PC, literal,
+// displacement or static data address according to kind.
+type arrayOp struct {
+	pc, addr                                   uint64
+	kind, dst, base, index, scale, width, pair uint8
+}
+
+const (
+	_ uint8 = iota
+	arrayPass
+	arrayClear
+	arrayZero
+	arrayMove
+	arrayJump
+	arrayCall
+	arrayAddress
+	arrayGlobal
+	arrayLoad
+	arrayAdd
+	arrayShift
+	arrayCmp
+	arrayCmpN
+	arrayLT
+	arrayGE
+	arrayHS
+	arrayLS
+	arraySpill
+	arrayRestore
+	arrayInc
+)
+
+func mapAssign(name string) bool { return strings.HasPrefix(name, "mapassign") }
+
+func isBoundsCall(name string) bool {
+	return strings.HasPrefix(name, "panicIndex") || strings.HasPrefix(name, "panicBounds")
+}
+
+func panicCall(ops []arrayOp, i int, calls map[uint64]string) bool {
+	// Go pads the panic block with NOPs on some targets.
+	for _, op := range ops[i:min(i+5, len(ops))] {
+		if op.kind == arrayCall {
+			name := calls[op.addr]
+			return isBoundsCall(name)
+		}
+		if op.kind != arrayPass && op.kind != arrayMove {
+			return false
+		}
+	}
+	return false
+}
+
+// Match both loop layouts: JL back to the body, or JGE out of a
+// pointer-bearing loop whose write barrier returns to the increment.
+func mapArrays(ops []arrayOp, start int, calls map[uint64]string, arch string, refs []PossibleStr) []PossibleStr {
+	idx, jump := ops[start].dst, ops[start+1].addr
+	if idx == 0 {
+		return refs
+	}
+	cmp := start + 2
+	for cmp < len(ops) && cmp < start+48 && ops[cmp].pc < jump {
+		cmp++
+	}
+	if cmp+1 >= len(ops) || ops[cmp].pc != jump || ops[cmp].kind != arrayCmpN || ops[cmp].base != idx {
+		return refs
+	}
+	count := ops[cmp].addr
+	if count <= 25 || count > 1<<30 {
+		return refs
+	}
+	body, limit := start+2, cmp
+	cond := ops[cmp+1]
+	switch {
+	case cond.kind == arrayLT && cond.addr == ops[body].pc:
+	case cond.kind == arrayGE && cond.addr > cond.pc:
+		body = cmp + 2
+		limit = min(body+48, len(ops))
+	default:
+		return refs
+	}
+	if body >= limit || ops[body].kind != arraySpill || ops[body].dst != idx {
+		return refs
+	}
+	// The index is saved before the call and reloaded to advance by one.
+	inc := cmp - 1
+	for inc > start+2 && (ops[inc].kind == arrayPass || ops[inc].kind == arrayRestore && ops[inc].dst != idx) {
+		inc--
+	}
+	if inc <= start+2 || ops[inc].kind != arrayInc || ops[inc].dst != idx {
+		return refs
+	}
+	spill := ops[inc-1]
+	if spill.kind != arrayRestore || spill.addr != ops[body].addr || spill.dst != ops[inc].base {
+		return refs
+	}
+	var trace arrayTrace
+	trace.regs[idx].stride = 1
+	for i := body + 1; i < limit; i++ {
+		op := ops[i]
+		if op.kind == arrayCall {
+			name := calls[op.addr]
+			if !mapAssign(name) || len(trace.reads) != 2 {
+				return refs
+			}
+			if cond.kind == arrayGE {
+				back := false
+				for _, branch := range ops[i+1 : limit] {
+					if branch.pc >= cond.addr {
+						break
+					}
+					if branch.kind == arrayJump && branch.addr == ops[start+2].pc {
+						back = true
+						break
+					}
+				}
+				if !back {
+					return refs
+				}
+			} else if i >= inc-1 {
+				return refs
+			}
+			for _, a := range trace.reads {
+				if !a.complete() {
+					return refs
+				}
+			}
+			// Only follow the string passed as the key. A 16-byte
+			// value array can also be an unrelated pair of integers.
+			keyPtr, keyLen := 2, 8 // amd64 CX, DI
+			if arch == "arm64" {
+				keyPtr, keyLen = 3, 4
+			} // arm64 R2, R3
+			for _, a := range trace.reads {
+				strings := name == "mapassign_faststr" && a.stride == 16 && trace.word[keyPtr] == a.addr && trace.word[keyLen] == a.addr+8
+				refs = append(refs, PossibleStr{Addr: a.addr, Size: count * a.stride, Array: true, StringElements: strings})
+			}
+			return refs
+		}
+		if !trace.step(op) {
+			return refs
+		}
+	}
+	return refs
+}
+
+// Follow the two header loads through the bounds check, including a
+// forward jump to an inlined binary-search loop. Track the length register
+// independently: a pointer-shaped adjacent word is not sufficient evidence.
+func sliceArray(ops []arrayOp, start int, calls map[uint64]string) (PossibleStr, bool) {
+	var none PossibleStr
+	var slots [32]uint64
+	end := min(start+48, len(ops))
+	for i := start; i+1 < end; i++ {
+		op := ops[i]
+		switch op.kind {
+		case arrayGlobal:
+			slots[op.dst] = op.addr
+			if op.pair != 0 {
+				slots[op.pair] = op.addr + 8
+			}
+		case arrayMove:
+			slots[op.dst] = slots[op.base]
+		case arrayZero, arrayClear, arrayAdd, arrayShift:
+			slots[op.dst] = 0
+		case arrayPass, arraySpill:
+		case arrayGE:
+			if op.addr <= op.pc {
+				return none, false
+			}
+		case arrayJump:
+			if op.addr <= op.pc {
+				return none, false
+			}
+			for i+1 < end && ops[i+1].pc < op.addr {
+				i++
+			}
+			if i+1 >= end || ops[i+1].pc != op.addr {
+				return none, false
+			}
+		case arrayCmp:
+			cond := ops[i+1]
+			idx, length := op.base, op.index
+			switch cond.kind {
+			case arrayLS:
+				idx, length = length, idx
+			case arrayHS:
+			default:
+				continue
+			}
+			if idx == 0 || slots[length] < 8 || cond.addr <= cond.pc {
+				return none, false
+			}
+			target := i + 2
+			for target < len(ops) && target < i+128 && ops[target].pc < cond.addr {
+				target++
+			}
+			if target >= len(ops) || ops[target].pc != cond.addr || !panicCall(ops, target, calls) {
+				return none, false
+			}
+			header := slots[length] - 8
+			var trace arrayTrace
+			for r, slot := range slots {
+				if slot == header && r != 0 {
+					trace.regs[r].addr = header
+				}
+			}
+			trace.regs[idx] = arrayValue{stride: 1}
+			for _, next := range ops[i+2 : min(i+16, target)] {
+				if next.kind == arrayGlobal && next.addr == header {
+					trace.regs[next.dst] = arrayValue{addr: header}
+					continue
+				}
+				if !trace.step(next) {
+					break
+				}
+				if len(trace.reads) == 1 && trace.reads[0].addr == header && trace.reads[0].complete() {
+					return PossibleStr{Array: true, Header: true, Addr: header, Size: uint64(trace.reads[0].stride)}, true
+				}
+			}
+			return none, false
+		default:
+			return none, false
+		}
+		slots[0] = 0
+	}
+	return none, false
+}
+
+type arrayValue struct {
+	addr   uint64
+	stride uint64
+}
+type arrayRead struct {
+	arrayValue
+	mask uint64
+}
+
+func (a arrayRead) complete() bool { return a.mask == (uint64(1)<<a.stride)-1 }
+
+type arrayTrace struct {
+	regs  [32]arrayValue
+	reads []arrayRead
+	word  [32]uint64 // origin of a loaded machine word
+}
+
+// The index is an affine byte offset. Keep the static base separate
+// until an actual load proves the access. Require full element coverage
+// so reading one field cannot silently turn into a whole-struct claim.
+func (t *arrayTrace) step(op arrayOp) bool {
+	var v arrayValue
+	var word, pair uint64
+	switch op.kind {
+	case arraySpill, arrayPass:
+		return true
+	case arrayAddress:
+		v.addr = op.addr
+	case arrayMove:
+		v = t.regs[op.base]
+		word = t.word[op.base]
+	case arrayShift:
+		v.stride = t.regs[op.base].stride * uint64(op.scale)
+	case arrayLoad, arrayAdd:
+		a, b := t.regs[op.base], t.regs[op.index]
+		if b.addr != 0 && op.scale == 1 {
+			a, b = b, a
+		}
+		if b.addr != 0 || op.index != 0 && b.stride == 0 || a == (arrayValue{}) {
+			return false
+		}
+		v = arrayValue{addr: a.addr, stride: a.stride + b.stride*uint64(op.scale)}
+		if v.stride > 64 {
+			return false
+		}
+		if op.kind == arrayLoad {
+			if v.addr == 0 || op.addr >= v.stride || op.addr+uint64(op.width) > v.stride {
+				return false
+			}
+			if op.width == 8 {
+				word = v.addr + op.addr
+			} else if op.pair != 0 && op.width == 16 {
+				word = v.addr + op.addr
+				pair = word + 8
+			}
+			mask := (uint64(1)<<op.width - 1) << op.addr
+			for i := range t.reads {
+				if t.reads[i].arrayValue == v {
+					t.reads[i].mask |= mask
+					mask = 0
+					break
+				}
+			}
+			if mask != 0 {
+				t.reads = append(t.reads, arrayRead{v, mask})
+			}
+			v = arrayValue{}
+		}
+	case arrayClear, arrayZero:
+	default:
+		return false
+	}
+	if v.stride > 64 {
+		return false
+	}
+	if op.dst != 0 {
+		t.regs[op.dst] = v
+		t.word[op.dst] = word
+	}
+	if op.pair != 0 {
+		t.regs[op.pair] = arrayValue{}
+		t.word[op.pair] = pair
+	}
+	return true
+}
+
+var arrayLE = binary.LittleEndian

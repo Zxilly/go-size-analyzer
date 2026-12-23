@@ -34,13 +34,18 @@ func (k *KnownInfo) Disasm() error {
 	}
 	if runtimePkg, ok := k.Deps.GetPackage("runtime"); ok {
 		var calls []uint64
+		helpers := make(map[uint64]string)
 		for fn := range runtimePkg.Functions {
+			if strings.HasPrefix(fn.Name, "mapassign") || strings.HasPrefix(fn.Name, "panicBounds") || strings.HasPrefix(fn.Name, "panicIndex") {
+				helpers[fn.Addr] = fn.Name
+			}
 			suffix := strings.TrimPrefix(fn.Name, "gcWriteBarrier")
 			if len(suffix) == 1 && suffix[0] >= '1' && suffix[0] <= '8' {
 				calls = append(calls, fn.Addr)
 			}
 		}
 		e.SetWriteBarrierCalls(calls)
+		e.SetRuntimeCalls(helpers, k.ResolveDataPointer)
 	}
 
 	type result struct {
@@ -65,7 +70,12 @@ func (k *KnownInfo) Disasm() error {
 			added++
 
 			source := entity.AddrSourceDisasm
-			if r.ref.Read {
+			if r.ref.Array {
+				source = entity.AddrSourceStaticArray
+				if r.ref.StringElements {
+					e.VisitArrayStrings(r.ref, func(addr, size uint64) { k.KnownAddr.InsertDisasm(addr, size, r.fn, source) })
+				}
+			} else if r.ref.Read {
 				source = entity.AddrSourceStaticRead
 				k.RecordInterfaceLoad(r.ref.Addr, r.ref.Size, r.fn)
 			}

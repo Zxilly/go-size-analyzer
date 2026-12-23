@@ -14,12 +14,14 @@ import (
 )
 
 type PossibleStr struct {
-	Addr     uint64
-	Size     uint64
-	Header   bool
-	TypeAddr uint64
-	Copy     bool
-	Read     bool
+	Addr           uint64
+	Size           uint64
+	Header         bool
+	TypeAddr       uint64
+	Copy           bool
+	Read           bool
+	Array          bool
+	StringElements bool
 }
 
 type extractorFunc func(code []byte, pc uint64) []PossibleStr
@@ -27,15 +29,17 @@ type extractorFunc func(code []byte, pc uint64) []PossibleStr
 type validator func(addr, size uint64) bool
 
 type Extractor struct {
-	raw        wrapper.RawFileWrapper
-	size       uint64
-	text       []byte        // bytes of text segment (actual instructions)
-	textStart  uint64        // start PC of text
-	textEnd    uint64        // end PC of text
-	goarch     string        // GOARCH string
-	validators []validator   // validators for possible strings
-	extractor  extractorFunc // disassembler function for goarch
-	dataCheck  func(addr, size uint64) bool
+	raw            wrapper.RawFileWrapper
+	size           uint64
+	text           []byte        // bytes of text segment (actual instructions)
+	textStart      uint64        // start PC of text
+	textEnd        uint64        // end PC of text
+	goarch         string        // GOARCH string
+	validators     []validator   // validators for possible strings
+	extractor      extractorFunc // disassembler function for goarch
+	dataCheck      func(addr, size uint64) bool
+	runtimeCalls   map[uint64]string
+	resolvePointer func(raw, slot uint64) uint64
 }
 
 var ErrArchNotSupported = errors.New("unsupported GOARCH")
@@ -98,7 +102,7 @@ func (e *Extractor) Validate(addr, size uint64) bool {
 }
 
 func (e *Extractor) ValidateReference(p PossibleStr) bool {
-	if !p.Copy && !p.Read {
+	if !p.Copy && !p.Read && !p.Array {
 		return e.Validate(p.Addr, p.Size)
 	}
 	return p.Size > 0 && p.Size <= e.size && p.Addr+p.Size >= p.Addr && e.dataCheck != nil && e.dataCheck(p.Addr, p.Size)
@@ -112,7 +116,23 @@ func (e *Extractor) Extract(start, end uint64) []PossibleStr {
 
 	code := e.text[start-e.textStart : end-e.textStart]
 
-	return e.Resolve(e.extractor(code, start))
+	refs := e.Resolve(e.extractor(code, start))
+	if lookup, ok := ScalarLookup(code, start, e.goarch); ok {
+		refs = append(refs, lookup)
+	}
+	for _, a := range ArrayReferences(code, start, e.goarch, e.runtimeCalls) {
+		if a.Header {
+			var ok bool
+			a, ok = e.resolveSlice(a)
+			if !ok {
+				continue
+			}
+		}
+		if e.ValidateReference(a) {
+			refs = append(refs, a)
+		}
+	}
+	return refs
 }
 
 // The native disassemblers and GOARCH=wasm use 8-byte Go words.
