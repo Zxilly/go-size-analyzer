@@ -31,8 +31,9 @@ func newStringTableTest(mask []byte, data ...uint64) *stringTableCollector {
 				}
 				return mem[addr-stringTableTestBase:][:size], nil
 			},
-			resolve:  func(raw, _ uint64) uint64 { return raw },
-			isString: func(addr, size uint64) bool { return addr >= stringTableTestText && addr+size <= 0xa000 },
+			resolve:   func(raw, _ uint64) uint64 { return raw },
+			isString:  func(addr, size uint64) bool { return addr >= stringTableTestText && addr+size <= 0xa000 },
+			isElement: func(addr, size uint64) bool { return addr >= stringTableTestText && addr+size <= 0xa000 },
 		},
 		budget: 1 << 10,
 	}

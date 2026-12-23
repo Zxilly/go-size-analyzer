@@ -22,8 +22,9 @@ const (
 // A slice header gives a count but no element size: []string and
 // []struct{a, b string} have the same header, pointer mask and element
 // contents. The backing array therefore needs an independent extent, from
-// bounds-checked indexing in the same function. The linker does not emit
-// symbols for these arrays, so other uses, such as range loops, are skipped.
+// bounds-checked indexing in the same function, or from the loop of a function
+// that receives the slice in a struct field; see fieldSliceTracer. The linker
+// does not emit symbols for these arrays, so other uses are skipped.
 func (k *KnownInfo) CollectStringTables() {
 	if arch := k.Wrapper.GoArch(); arch != "amd64" && arch != "arm64" {
 		return
@@ -36,7 +37,7 @@ func (k *KnownInfo) CollectStringTables() {
 	c := &stringTableCollector{
 		stringTableReader: stringTableReader{
 			base: fields.Data, mask: mask,
-			read: k.Wrapper.ReadAddr, resolve: k.ResolveDataPointer, isString: k.stringTableTarget(fields),
+			read: k.Wrapper.ReadAddr, resolve: k.ResolveDataPointer, isString: k.stringTableTarget(fields), isElement: k.stringTableReadOnly(fields),
 		},
 		budget: stringTableMaxRefs,
 	}
@@ -45,6 +46,9 @@ func (k *KnownInfo) CollectStringTables() {
 			c.observe(entity.AddrValue{Function: fn, AddrPos: *ref.AddrPos, SourceType: ref.SourceType})
 		}
 		c.flush()
+	}
+	if k.VersionFlag.Meq118 { // both architectures pass arguments in registers
+		c.followFields(k.newFieldSliceTracer(k.Wrapper.GoArch()))
 	}
 	// Publishing changes the evidence visited above, so it comes last.
 	for _, use := range c.uses {
@@ -55,7 +59,7 @@ func (k *KnownInfo) CollectStringTables() {
 			k.KnownAddr.InsertDisasm(s.addr, s.size, use.fn, use.source)
 		}
 	}
-	slog.Info("String tables analyzed", "uses", len(c.uses), "unproven", c.unproven, "truncated", c.truncated)
+	slog.Info("String tables analyzed", "uses", len(c.uses), "fields", c.fields, "unproven", c.unproven, "truncated", c.truncated)
 }
 
 // stringTableTarget accepts only read-only bytes that can be string contents.
@@ -67,6 +71,11 @@ func (k *KnownInfo) stringTableTarget(fields RuntimeData) func(addr, size uint64
 			return addr >= s.Addr && size <= s.Size && addr-s.Addr <= s.Size-size && k.Sects.IsData(addr, size)
 		}
 	}
+	return k.stringTableReadOnly(fields)
+}
+
+// stringTableReadOnly excludes writable data and metadata by range.
+func (k *KnownInfo) stringTableReadOnly(fields RuntimeData) func(addr, size uint64) bool {
 	md := k.runtime.md
 	excluded := []stringTableRange{{fields.Data, fields.Edata - fields.Data}, {fields.BSS, fields.Ebss - fields.BSS}}
 	excluded = append(excluded,
@@ -117,6 +126,9 @@ type stringTableReader struct {
 	read     func(addr, size uint64) ([]byte, error)
 	resolve  func(raw, slot uint64) uint64
 	isString func(addr, size uint64) bool
+	// isElement applies to tables with a proven extent. The linker merges short
+	// strings with equal read-only data, such as GC masks outside go:string.
+	isElement func(addr, size uint64) bool
 }
 
 // shape compares the GC mask at a slot with the expected pointer words.
@@ -139,12 +151,16 @@ func (r *stringTableReader) words(slot, count uint64) []byte {
 
 // text decodes one non-empty string header, including non-UTF-8 contents.
 func (r *stringTableReader) text(buf []byte, slot uint64) (stringTableRange, bool) {
+	return r.stringAt(buf, slot, r.isString)
+}
+
+func (r *stringTableReader) stringAt(buf []byte, slot uint64, valid func(addr, size uint64) bool) (stringTableRange, bool) {
 	raw, size := binary.LittleEndian.Uint64(buf), binary.LittleEndian.Uint64(buf[8:])
 	if raw == 0 || size == 0 {
 		return stringTableRange{}, false
 	}
 	addr := r.resolve(raw, slot)
-	if addr == 0 || size > ^uint64(0)-addr || !r.isString(addr, size) {
+	if addr == 0 || size > ^uint64(0)-addr || !valid(addr, size) {
 		return stringTableRange{}, false
 	}
 	return stringTableRange{addr, size}, true
@@ -194,7 +210,7 @@ func (r *stringTableReader) elements(table stringTableRange) ([]stringTableRange
 		if u(buf[off:]) == 0 && u(buf[off+8:]) == 0 {
 			continue
 		}
-		s, ok := r.text(buf[off:], table.addr+off)
+		s, ok := r.stringAt(buf[off:], table.addr+off, r.isElement)
 		if !ok {
 			return nil, false
 		}
@@ -228,6 +244,8 @@ type stringTableCollector struct {
 	arrays    []stringTableRange
 	uses      []stringTableUse
 	budget    int
+	pending   []fieldSliceHeader // headers of tables without an extent
+	fields    int
 	unproven  int
 	truncated int
 	checked   int
@@ -290,8 +308,16 @@ func (c *stringTableCollector) follow(slot uint64) {
 	}
 	if !slices.Contains(c.arrays, table) {
 		c.unproven++
+		if len(c.pending) < fieldSliceMaxHeaders {
+			c.pending = append(c.pending, fieldSliceHeader{c.fn, slot, table})
+		}
 		return
 	}
+	c.table(c.fn, table)
+}
+
+// table publishes a table whose extent is proven, if its contents are valid.
+func (c *stringTableCollector) table(fn *entity.Function, table stringTableRange) {
 	result, seen := c.tables[table]
 	if !seen {
 		// Invalid or empty tables otherwise bypass the output budget.
@@ -308,7 +334,7 @@ func (c *stringTableCollector) follow(slot uint64) {
 		c.tables[table] = result
 	}
 	if result.ok {
-		c.add(stringTableUse{fn: c.fn, table: table, strings: result.strings, source: entity.AddrSourceStaticArray})
+		c.add(stringTableUse{fn: fn, table: table, strings: result.strings, source: entity.AddrSourceStaticArray})
 	}
 }
 
