@@ -3,8 +3,8 @@ package disasm
 import "golang.org/x/arch/x86/x86asm"
 
 func sliceConditionX86(code []byte) sliceCond {
-	inst, err := x86asm.Decode(code, 64)
-	if err != nil {
+	var inst x86asm.Inst
+	if !decodeX86(&inst, code) {
 		return sliceCondOther
 	}
 	switch inst.Op {
@@ -42,8 +42,8 @@ func (t *sliceTracker) memoryX86(mem x86asm.Mem, inst *x86asm.Inst, pc uint64) s
 }
 
 func sliceStepX86(t *sliceTracker, code []byte, pc uint64, writes uint32) {
-	inst, err := x86asm.Decode(code, 64)
-	if err != nil {
+	var inst x86asm.Inst
+	if !decodeX86(&inst, code) {
 		t.forget(descriptorAll)
 		return
 	}

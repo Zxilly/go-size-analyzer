@@ -2,6 +2,7 @@ package disasm
 
 import (
 	"cmp"
+	"math/bits"
 	"slices"
 	"strings"
 )
@@ -267,10 +268,10 @@ func (t *sliceTracker) set(r int, v sliceValue) {
 }
 
 func (t *sliceTracker) forget(writes uint32) {
-	for r := range t.regs {
-		if writes>>r&1 != 0 {
-			t.regs[r] = sliceValue{a: sliceUnknown}
-		}
+	for writes != 0 {
+		r := bits.TrailingZeros32(writes)
+		t.regs[r] = sliceValue{a: sliceUnknown}
+		writes &= writes - 1
 	}
 	t.compared = false
 }
@@ -478,7 +479,7 @@ func (f *descriptorFlow) indexPanic(target uint64, calls map[uint64]string) bool
 		case descriptorPlain, descriptorNop, descriptorAddress, descriptorCopy:
 		case descriptorStop:
 			name := calls[op.value]
-			return strings.HasPrefix(name, "panicIndex") || strings.HasPrefix(name, "goPanicIndex") || strings.HasPrefix(name, "panicBounds")
+			return IsIndexPanic(name)
 		default:
 			return false
 		}
@@ -531,4 +532,41 @@ func sliceCondition(code []byte, arch string) sliceCond {
 		}
 	}
 	return sliceCondOther
+}
+
+// IsIndexPanic reports whether a runtime function can terminate an index check.
+func IsIndexPanic(name string) bool {
+	return strings.HasPrefix(name, "panicIndex") || strings.HasPrefix(name, "goPanicIndex") || strings.HasPrefix(name, "panicBounds")
+}
+
+// SliceBranchCandidate looks for a possible call or tail jump to targets.
+// On x86 even opcodes inside other instructions are considered. Only the
+// full decoder can confirm a call and the values supplied in registers.
+func SliceBranchCandidate(code []byte, pc uint64, arch string, targets map[uint64]bool) bool {
+	if arch == "arm64" {
+		for i := 0; i+4 <= len(code); i += 4 {
+			ins := arrayLE.Uint32(code[i:])
+			if ins&0x7c000000 == 0x14000000 && targets[pc+uint64(i)+uint64(signExtend(ins&0x3ffffff, 26)*4)] {
+				return true
+			}
+		}
+		return false
+	}
+	for i, op := range code {
+		switch op {
+		case 0xe8, 0xe9: // CALL, JMP
+			if i+5 <= len(code) && targets[pc+uint64(i+5)+uint64(int32(arrayLE.Uint32(code[i+1:])))] {
+				return true
+			}
+			if i+3 <= len(code) && targets[pc+uint64(i+3)+uint64(int16(arrayLE.Uint16(code[i+1:])))] {
+				return true
+			}
+		case 0xeb: // JMP rel8
+			if i+2 <= len(code) && targets[pc+uint64(i+2)+uint64(int8(code[i+1]))] {
+				return true
+			}
+		default:
+		}
+	}
+	return false
 }

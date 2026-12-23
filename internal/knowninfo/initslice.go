@@ -50,23 +50,36 @@ func (k *KnownInfo) CollectInitSlices() {
 		return
 	}
 	calls := make(map[uint64]string)
+	panics := make(map[uint64]bool)
 	for fn := range runtimePkg.Functions {
 		for _, prefix := range []string{"panic", "goPanic", "gopanic", "gcWriteBarrier", "morestack", "throw", "block"} {
 			if strings.HasPrefix(fn.Name, prefix) {
 				calls[fn.Addr] = fn.Name
+				if disasm.IsIndexPanic(fn.Name) {
+					panics[fn.Addr] = true
+				}
 				break
 			}
 		}
 	}
 
-	budget := uint64(maxInitSliceBytes)
+	// Reserve zero as the exhausted marker, allowing an exact fit.
+	budget := uint64(maxInitSliceBytes + 1)
+	initializers := make(map[*entity.Function]disasm.SliceFacts)
 	headers := make(map[uint64]*initSlice)
 	packages := make(map[*entity.Package]bool)
 	for fn := range k.Deps.Functions {
 		if fn.Package() == nil || !isPackageInit(fn) {
 			continue
 		}
-		for _, s := range k.initSliceFacts(fn, arch, calls, &budget).Slices {
+		facts := k.initSliceFacts(fn, arch, calls, &budget)
+		if budget == 0 {
+			return
+		}
+		if len(facts.Accesses)+len(facts.Calls) > 0 {
+			initializers[fn] = facts
+		}
+		for _, s := range facts.Slices {
 			if !k.Sects.IsData(s.Addr, s.Len) {
 				continue
 			}
@@ -75,19 +88,47 @@ func (k *KnownInfo) CollectInitSlices() {
 			} else if len(headers) < maxInitSlices {
 				headers[s.Header] = &initSlice{InitSlice: s, fn: fn}
 				packages[fn.Package()] = true
+			} else {
+				return
 			}
 		}
 	}
 
+	if len(headers) == 0 || len(panics) == 0 {
+		return
+	}
 	params := make(map[initSliceParam][]disasm.SliceAccess)
 	var uses []disasm.SliceCall
+	type deferredCaller struct {
+		pc   uint64
+		code []byte
+	}
+	var pending []deferredCaller
+	callees := make(map[uint64]bool)
 	for fn := range k.Deps.Functions {
 		if !packages[fn.Package()] {
 			continue
 		}
-		facts := k.initSliceFacts(fn, arch, calls, &budget)
+		facts := initializers[fn]
+		if !isPackageInit(fn) {
+			code := k.initSliceCode(fn, &budget)
+			if budget == 0 {
+				return
+			}
+			if len(code) == 0 {
+				continue
+			}
+			// An access requires a branch to an index panic. Other functions
+			// can only contribute arguments to a proven parameter access.
+			if !disasm.SliceBranchCandidate(code, fn.Addr, arch, panics) {
+				pending = append(pending, deferredCaller{fn.Addr, code})
+				continue
+			}
+			facts, _ = disasm.InitSliceFacts(code, fn.Addr, arch, calls)
+		}
 		for _, a := range facts.Accesses {
 			if a.Param {
+				callees[fn.Addr] = true
 				key := initSliceParam{fn.Addr, a.Reg}
 				params[key] = append(params[key], a)
 			} else {
@@ -95,6 +136,14 @@ func (k *KnownInfo) CollectInitSlices() {
 			}
 		}
 		uses = append(uses, facts.Calls...)
+	}
+	if len(callees) > 0 {
+		for _, caller := range pending {
+			if disasm.SliceBranchCandidate(caller.code, caller.pc, arch, callees) {
+				facts, _ := disasm.InitSliceFacts(caller.code, caller.pc, arch, calls)
+				uses = append(uses, facts.Calls...)
+			}
+		}
 	}
 	for _, use := range uses {
 		for _, a := range params[initSliceParam{use.Callee, use.Reg}] {
@@ -127,6 +176,13 @@ func (s *initSlice) access(stride uint64) {
 }
 
 func (k *KnownInfo) initSliceFacts(fn *entity.Function, arch string, calls map[uint64]string, budget *uint64) disasm.SliceFacts {
+	facts, _ := disasm.InitSliceFacts(k.initSliceCode(fn, budget), fn.Addr, arch, calls)
+	return facts
+}
+
+// Exhausting the budget invalidates all pending claims. Unseen functions
+// could contain conflicting widths or additional stores to the same header.
+func (k *KnownInfo) initSliceCode(fn *entity.Function, budget *uint64) []byte {
 	var code entity.AddrPos
 	regions := 0
 	for region := range fn.CodeRegions {
@@ -134,16 +190,20 @@ func (k *KnownInfo) initSliceFacts(fn *entity.Function, arch string, calls map[u
 		regions++
 	}
 	// A branch from another part of the function would not be seen.
-	if regions != 1 || code.Addr != fn.Addr || code.Size > *budget {
-		return disasm.SliceFacts{}
+	if regions != 1 || code.Addr != fn.Addr {
+		return nil
+	}
+	if code.Size >= *budget {
+		*budget = 0
+		return nil
 	}
 	*budget -= code.Size
 	data, err := k.Wrapper.ReadAddr(code.Addr, code.Size)
 	if err != nil || uint64(len(data)) != code.Size {
-		return disasm.SliceFacts{}
+		*budget = 0
+		return nil
 	}
-	facts, _ := disasm.InitSliceFacts(data, code.Addr, arch, calls)
-	return facts
+	return data
 }
 
 // isPackageInit matches the generated initializer and declared init functions.

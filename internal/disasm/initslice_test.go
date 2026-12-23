@@ -101,3 +101,21 @@ func TestInitSliceStores(t *testing.T) {
 		})
 	}
 }
+
+func TestInitSliceBranchCandidate(t *testing.T) {
+	targets := map[uint64]bool{sliceTestPC - 4: true}
+	for _, tc := range []struct {
+		arch string
+		code []byte
+	}{
+		{"amd64", []byte{0xe8, 0xf7, 0xff, 0xff, 0xff}},
+		{"amd64", []byte{0xe9, 0xf7, 0xff, 0xff, 0xff}},
+		{"amd64", []byte{0xeb, 0xfa}},
+		{"arm64", []byte{0xff, 0xff, 0xff, 0x97}},
+		{"arm64", []byte{0xff, 0xff, 0xff, 0x17}},
+	} {
+		assert.True(t, SliceBranchCandidate(tc.code, sliceTestPC, tc.arch, targets))
+		assert.False(t, SliceBranchCandidate(tc.code, sliceTestPC+4, tc.arch, targets))
+		assert.False(t, SliceBranchCandidate(tc.code[:len(tc.code)-1], sliceTestPC, tc.arch, targets))
+	}
+}
