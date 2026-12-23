@@ -1,8 +1,10 @@
 package disasm
 
-// domainTripleARM matches ADD with the same source register as both operands and a left shift of one bit.
+// domainTripleARM matches x + 2*x or x - 4*x. Go 1.25 uses the negative
+// triple with a second subtraction to address a slice table.
 func domainTripleARM(ins uint32) bool {
-	return ins&0xffe0fc00 == 0x8b000400 && ins>>16&31 == ins>>5&31
+	op := ins & 0xffe0fc00
+	return (op == 0x8b000400 || op == 0xcb000800) && ins>>16&31 == ins>>5&31
 }
 
 // domainLoadARM matches LDRB with an immediate or 64-bit register offset.
@@ -69,6 +71,10 @@ func domainDecodeARM(ins uint32, pc uint64) domainInst {
 	reg := func(shift uint) uint8 { return (uint8(ins>>shift&31) + 1) & 31 }
 	immr, imms := ins>>16&63, ins>>10&63
 	switch {
+	case ins&0xffe0fc00 == 0xcb000800 && reg(5) == reg(16), ins&0xffe0fc00 == 0xcb000c00:
+		in.kind, in.dst, in.src, in.other = boundsAdd, reg(0), reg(5), reg(16)
+		in.subtract, in.scale = true, 1<<(ins>>10&63)
+		return in
 	case ins&0xfffffc00 == 0xd3401c00, ins&0xfffffc00 == 0x53001c00: // UXTB
 		in.kind, in.bits = boundsMove, 8
 		return in

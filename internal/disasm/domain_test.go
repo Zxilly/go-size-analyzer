@@ -95,6 +95,9 @@ func TestDomainReferencesARM(t *testing.T) {
 		read int // index of the first element load, zero if rejected
 	}{
 		{"direct", good, 6},
+		{"negative triple", []uint32{load, 0xcb0f09ef, page, low, 0xcb0f0e36, 0xa94006c0, 0xd65f03c0}, 5},
+		{"wrong sign", []uint32{load, 0xcb0f09ef, page, low, 0x8b0f0e36, 0xa94006c0, 0xd65f03c0}, 0},
+		{"wrong subtrahend", []uint32{load, 0xcb0e09ef, page, low, 0xcb0f0e36, 0xa94006c0, 0xd65f03c0}, 0},
 		{"branch", insert(1, 0x710005bf, 0x54000041, 0xd65f03c0), 9}, // CMPW $1, R13; BNE; RET
 		{"extended", insert(1, 0xd3401def), 7},                       // UXTB
 		{"compared", insert(1, 0x710041ff), 0},                       // CMPW $16, R15

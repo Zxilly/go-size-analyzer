@@ -38,12 +38,16 @@ type domainInst struct {
 	boundsInst
 	uses     domainUses // registers read other than for addressing
 	bits     uint8      // width of the result of a move or shift; zero means 64
-	byteLoad bool       // zero-extended byte loaded from outside the stack frame
+	subtract bool
+	byteLoad bool // zero-extended byte loaded from outside the stack frame
 }
 
 // domainValue is an unknown value (zero), a static address, a multiple of the
 // loaded byte, or the address of a table element selected by that byte.
-type domainValue struct{ addr, stride uint64 }
+type domainValue struct {
+	addr, stride uint64
+	negative     bool
+}
 
 type domainFunc struct {
 	code []byte
@@ -207,6 +211,9 @@ type domainTrace struct {
 }
 
 func domainSum(a, b domainValue, scale uint64) (domainValue, bool) {
+	if a.negative || b.negative {
+		return domainValue{}, false
+	}
 	if a.stride == 0 && b.stride == 0 {
 		return domainValue{}, true
 	}
@@ -224,6 +231,9 @@ func (t *domainTrace) step(in domainInst) bool {
 		return false
 	}
 	a, b := t.regs[in.src], t.regs[in.other]
+	if (a.negative || b.negative) && !in.subtract {
+		return false
+	}
 	var v domainValue
 	ok := true
 	switch in.kind {
@@ -248,7 +258,16 @@ func (t *domainTrace) step(in domainInst) bool {
 			v.addr += in.imm
 		}
 	case boundsAdd:
-		v, ok = domainSum(a, b, uint64(in.scale))
+		switch {
+		case !in.subtract:
+			v, ok = domainSum(a, b, uint64(in.scale))
+		case in.scale == 4 && in.src == in.other && a == (domainValue{stride: 1}):
+			v = domainValue{stride: 3, negative: true}
+		case in.scale == 8 && a.addr != 0 && a.stride == 0 && b == (domainValue{stride: 3, negative: true}):
+			v = domainValue{addr: a.addr, stride: domainStride}
+		default:
+			ok = a.stride == 0 && b.stride == 0
+		}
 		ok = ok && (v.stride == 0 || in.imm == 0)
 	default:
 		for _, r := range in.uses {
