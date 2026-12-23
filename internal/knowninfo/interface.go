@@ -141,7 +141,8 @@ func (k *KnownInfo) findStaticInterfaces(md gore.Moduledata, types, itabs map[ui
 			// pointers. Only boxed scalars must reside in noptrdata.
 			inData := target >= data.Address && layout.size <= data.Length && target-data.Address <= data.Length-layout.size
 			inNoptr := target >= noptr.Address && layout.size <= noptr.Length && target-noptr.Address <= noptr.Length-layout.size
-			if !(inData && (layout.direct || layout.ptrBytes > 0) || inNoptr && layout.ptrBytes == 0) {
+			validStorage := inData && (layout.direct || layout.ptrBytes > 0) || inNoptr && layout.ptrBytes == 0
+			if !validStorage {
 				continue
 			}
 			if len(k.interfaceSlots[slot]) == 0 {

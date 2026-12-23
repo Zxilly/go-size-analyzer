@@ -2,7 +2,6 @@ package knowninfo
 
 import (
 	"encoding/binary"
-	"strings"
 
 	"github.com/ZxillyFork/gore"
 )
@@ -63,14 +62,16 @@ func (k *KnownInfo) loadRuntimeData() {
 	word := uint64(width)
 	// Indices in runtime.moduledata, in pointer-sized words. Go 1.20
 	// added covctrs, 1.26 epclntab, and 1.27 moved itabs into types.
-	gc, initIndex := 35, 58
+	gc, initIndex := 35, 0
 	switch {
 	case gore.GoVersionCompare(version.Name, "go1.27") >= 0:
 		initIndex = 56
 	case gore.GoVersionCompare(version.Name, "go1.26") >= 0:
 		initIndex = 59
-	case gore.GoVersionCompare(version.Name, "go1.21") < 0:
-		initIndex = 0
+	case gore.GoVersionCompare(version.Name, "go1.21") >= 0:
+		initIndex = 58
+	default:
+		// Earlier moduledata layouts have no initialization task list.
 	}
 	if !k.VersionFlag.Meq120 {
 		gc = 33
@@ -97,9 +98,11 @@ func (k *KnownInfo) loadRuntimeData() {
 	}
 	// Locate firstmoduledata by the pcHeader pointer, validating against
 	// independently parsed GoRE fields. Chained fixups can encode pcHeader.
-	for _, s := range k.Sects.Sections {
-		name, _, _ := strings.Cut(s.Name, " ")
-		if name != ".go.module" && name != "__go_module" && name != ".noptrdata" && name != "__noptrdata" && name != ".data" && !s.VirtualSection {
+	// Prefer the dedicated section introduced in Go 1.26. Avoid reading
+	// multi-megabyte variable sections when moduledata has its own section.
+	for _, name := range []string{".go.module", "__go_module __DATA", ".noptrdata", "__noptrdata __DATA", ".data", "memory.data"} {
+		s := k.Sects.Sections[name]
+		if s == nil {
 			continue
 		}
 		length := min(s.FileSize, s.Size)
