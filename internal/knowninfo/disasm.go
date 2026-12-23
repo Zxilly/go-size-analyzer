@@ -27,6 +27,7 @@ func (k *KnownInfo) Disasm() error {
 		}
 		return err
 	}
+	descriptors := k.helperData()
 	if runtimePkg, ok := k.Deps.GetPackage("runtime"); ok {
 		var calls []uint64
 		var equal, move uint64
@@ -43,9 +44,16 @@ func (k *KnownInfo) Disasm() error {
 					move = fn.Addr
 				}
 			}
+			if descriptors != nil {
+				switch fn.Name {
+				case "typeAssert", "interfaceSwitch", "wbMove", "typedmemmove", "gopanic", "throw", "block":
+					helpers[fn.Addr] = fn.Name
+				}
+			}
 			suffix := strings.TrimPrefix(fn.Name, "gcWriteBarrier")
 			if len(suffix) == 1 && suffix[0] >= '1' && suffix[0] <= '8' {
 				calls = append(calls, fn.Addr)
+				helpers[fn.Addr] = fn.Name
 			}
 		}
 		e.SetNativeCalls(calls, equal, move)
@@ -56,6 +64,11 @@ func (k *KnownInfo) Disasm() error {
 	added, throw := 0, 0
 	consume := func(fn *entity.Function, refs []disasm.PossibleStr) {
 		for _, ref := range refs {
+			if ref.Helper != disasm.NoHelper {
+				ref.Size = descriptors.resolveRef(ref)
+				ref.Copy = ref.Helper == disasm.WBMove || ref.Helper == disasm.TypedMemMove
+				ref.Read = !ref.Copy
+			}
 			if !e.ValidateReference(ref) {
 				throw++
 				continue

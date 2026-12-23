@@ -14,11 +14,11 @@ import (
 )
 
 type PossibleStr struct {
-	Addr           uint64
-	Size           uint64
-	Header         bool
+	Addr, Size     uint64
 	TypeAddr       uint64
-	PC             uint64 // instruction accessing a static object, if known
+	PC             uint64        // instruction accessing a static object, if known
+	Helper         RuntimeHelper // runtime call pending descriptor or type validation
+	Header         bool
 	Copy           bool
 	Read           bool
 	Jump           bool
@@ -125,6 +125,7 @@ func (e *Extractor) Extract(start, end uint64) []PossibleStr {
 	if lookup, ok := ScalarLookup(code, start, e.goarch); ok {
 		refs = append(refs, lookup)
 	}
+	refs = append(refs, DescriptorReferences(code, start, e.goarch, e.runtimeCalls)...)
 	for _, a := range ArrayReferences(code, start, e.goarch, e.runtimeCalls) {
 		if a.Header {
 			var ok bool
