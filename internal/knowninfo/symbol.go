@@ -110,6 +110,18 @@ func (k *KnownInfo) MarkSymbol(name string, addr, size uint64, typ entity.AddrTy
 
 	symbol := entity.NewSymbol(name, addr, size, typ)
 
+	// Preserve a size-less symbol for its own name and table entry,
+	// without letting it mask disassembly or typed variable evidence.
+	if size == 0 {
+		if k.Sects.IsData(addr, 1) {
+			symbol.Boundary = "address"
+			pkg.AddSymbol(symbol, &entity.Addr{
+				AddrPos: &entity.AddrPos{Addr: addr, Type: typ}, Pkg: pkg, Symbol: symbol,
+				SourceType: entity.AddrSourceSymbol, Role: entity.AddrRoleDefinition, Boundary: symbol.Boundary,
+			})
+		}
+		return
+	}
 	ap := k.KnownAddr.InsertSymbol(symbol, pkg)
 	if ap == nil {
 		return

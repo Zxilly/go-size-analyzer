@@ -52,3 +52,15 @@ func TestMarkSymbolRoutesGeneratedSymbols(t *testing.T) {
 func TestFallbackPackageNameIncludesType(t *testing.T) {
 	require.Equal(t, "<unnamed:generated>", fallbackPackageName(entity.PackageTypeGenerated))
 }
+
+func TestUnsizedDataSymbolDoesNotOwnAdjacentData(t *testing.T) {
+	k := newSymbolTestKnownInfo()
+	k.MarkSymbol("main.Visible", 0x1000, 0, entity.AddrTypeData)
+	pkg, ok := k.Deps.GetPackage("main")
+	require.True(t, ok)
+	require.Len(t, pkg.Symbols, 1)
+	require.Zero(t, pkg.Symbols[0].Size)
+	k.KnownAddr.BuildSymbolCoverage()
+	_, found := k.KnownAddr.SymbolCovHas(0x1000, 16)
+	require.False(t, found)
+}

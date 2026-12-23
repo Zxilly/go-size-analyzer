@@ -31,7 +31,7 @@ func (k *KnownInfo) attributeSymbolMetadata(ledger *entity.FileLedger, records [
 		for addr := range p.OwnAddressValues {
 			key := metadataTarget{addr.Addr, addr.Type}
 			owners, ok := wanted[key]
-			if !ok || addr.Size == 0 || addr.Role == "reference" {
+			if !ok || (addr.Size == 0 && addr.Boundary != "address") || addr.Role == "reference" {
 				continue
 			}
 			var name string

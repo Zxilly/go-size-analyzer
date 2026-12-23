@@ -317,6 +317,10 @@ func (m *MachoWrapper) LoadSymbols(marker func(name string, addr uint64, size ui
 			continue // bss section, skip
 		}
 
+		if s.Value < sect.Addr || s.Value-sect.Addr >= sect.Size {
+			continue
+		}
+		size = min(size, sect.Size-(s.Value-sect.Addr))
 		if s.Name == GoStringSymbol {
 			goStrSymCb(s.Value, size)
 			if marker == nil {
@@ -325,6 +329,10 @@ func (m *MachoWrapper) LoadSymbols(marker func(name string, addr uint64, size ui
 			continue
 		}
 		if marker != nil {
+			// nlist only records a start. Keep it for symbol metadata.
+			if typ == entity.AddrTypeData {
+				size = 0
+			}
 			marker(s.Name, s.Value, size, typ)
 		}
 	}

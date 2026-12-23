@@ -92,7 +92,12 @@ func TestFileMetadataRealBinaries(t *testing.T) {
 			require.NotEmpty(t, got.Ranges)
 			require.NotEmpty(t, got.Symbols)
 			existing := make(map[string]uint64)
-			require.NoError(t, w.LoadSymbols(func(name string, addr, _ uint64, _ entity.AddrType) { existing[name] = addr }, func(uint64, uint64) {}))
+			require.NoError(t, w.LoadSymbols(func(name string, addr, size uint64, typ entity.AddrType) {
+				existing[name] = addr
+				if _, elfFile := w.(*ElfWrapper); !elfFile && typ == entity.AddrTypeData {
+					require.Zero(t, size, "unsized symbol %s cannot own hidden objects", name)
+				}
+			}, func(uint64, uint64) {}))
 			matched := 0
 			for _, s := range got.Symbols {
 				if addr, ok := existing[s.Name]; ok && addr == s.Addr {

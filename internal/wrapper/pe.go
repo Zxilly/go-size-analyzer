@@ -36,6 +36,7 @@ func (p *PeWrapper) LoadSymbols(marker func(name string, addr uint64, size uint6
 		Name string
 		Addr uint64
 		Typ  entity.AddrType
+		End  uint64
 	}
 
 	peSyms := make([]*pe.Symbol, 0)
@@ -80,6 +81,7 @@ func (p *PeWrapper) LoadSymbols(marker func(name string, addr uint64, size uint6
 			Name: s.Name,
 			Addr: a,
 			Typ:  typ,
+			End:  p.imageBase + uint64(sect.VirtualAddress) + uint64(min(sect.Size, sect.VirtualSize)),
 		})
 
 		addrs = append(addrs, a)
@@ -94,7 +96,10 @@ func (p *PeWrapper) LoadSymbols(marker func(name string, addr uint64, size uint6
 			// last symbol or not found, skip — no way to get the size
 			continue
 		}
-		size := addrs[i+1] - s.Addr
+		if s.Addr >= s.End {
+			continue
+		}
+		size := min(s.End, addrs[i+1]) - s.Addr
 
 		if s.Name == GoStringSymbol {
 			goSCb(s.Addr, size)
@@ -104,6 +109,10 @@ func (p *PeWrapper) LoadSymbols(marker func(name string, addr uint64, size uint6
 			continue
 		}
 		if marker != nil {
+			// COFF data symbols have no extent. Hidden objects may follow.
+			if s.Typ == entity.AddrTypeData {
+				size = 0
+			}
 			marker(s.Name, s.Addr, size, s.Typ)
 		}
 	}
