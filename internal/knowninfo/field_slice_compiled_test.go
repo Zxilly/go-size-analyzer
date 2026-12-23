@@ -101,11 +101,11 @@ func main() {
 	n := len(os.Args)
 	if n > 9 {
 		first = nil
-  second = nil
-  single = nil
-  pairs = nil
-  pairSingle = nil
-  counted = nil
+		second = nil
+		single = nil
+		pairs = nil
+		pairSingle = nil
+		counted = nil
 	}
 	useFields(n)
 	usePairs(n)
@@ -138,7 +138,15 @@ func TestCompiledFieldSlices(t *testing.T) {
 			out, err := cmd.CombinedOutput()
 			require.NoError(t, err, "%s", out)
 
-			k := loadEmbedKnownInfo(t, path)
+			k := loadNativeInfo(t, path, target.ldflags == "")
+			require.NoError(t, k.AnalyzeTypes())
+			require.NoError(t, k.Disasm())
+			if end := k.runtime.typePrefixEnd; end != 0 {
+				fields, ok := k.RuntimeData()
+				require.True(t, ok)
+				require.False(t, k.stringTableReadOnly(fields, true)(end-1, 2))
+				require.False(t, k.stringTableReadOnly(fields, false)(end, 1))
+			}
 			before := stringTableContents(t, k)
 			k.CollectStringTables()
 			after := stringTableContents(t, k)

@@ -125,6 +125,14 @@ func (k *KnownInfo) AnalyzeTypes() error {
 	// unrelated read-only data. Keep existing package claims authoritative.
 	if compiler, err := k.Gore.GetCompilerVersion(); err == nil && compiler != nil {
 		minor := goMinorVersion(compiler.Name)
+		// STYPE precedes SGOSTRING in the old shared section. Keep the
+		// entire prefix through the final parsed type off limits to strings.
+		if k.runtime.sharedROData && (minor == 25 || minor == 26) && md.TypeLink().Length != 0 {
+			last := filtered[len(filtered)-1]
+			if last.FlatSize != 0 && last.FlatSize <= typesEnd-last.Addr {
+				k.runtime.typePrefixEnd = last.Addr + last.FlatSize
+			}
+		}
 		if minor > typelinksMaxGo && minor <= runtimeRecordsMaxGo && md.TypeLink().Length == 0 {
 			k.RecognizeData(typesStart, typesSection.Length, "runtime:types")
 		}

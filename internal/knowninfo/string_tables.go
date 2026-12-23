@@ -38,7 +38,10 @@ func (k *KnownInfo) CollectStringTables() {
 	c := &stringTableCollector{
 		stringTableReader: stringTableReader{
 			base: fields.Data, mask: mask,
-			read: k.Wrapper.ReadAddr, resolve: k.ResolveDataPointer, isString: k.stringTableTarget(fields), isReadOnly: k.stringTableReadOnly(fields),
+			read: k.Wrapper.ReadAddr, resolve: k.ResolveDataPointer,
+			isString:      k.stringTableTarget(fields, false),
+			isReadOnly:    k.stringTableReadOnly(fields, true),
+			sharedStrings: k.GoStringSymbol == nil && k.runtime.typePrefixEnd != 0,
 		},
 		budget: stringTableMaxRefs,
 	}
@@ -74,22 +77,29 @@ func (k *KnownInfo) CollectStringTables() {
 // stringTableTarget accepts only read-only bytes that can be string contents.
 // Section order differs between formats, so writable data and metadata are
 // excluded by range.
-func (k *KnownInfo) stringTableTarget(fields RuntimeData) func(addr, size uint64) bool {
+func (k *KnownInfo) stringTableTarget(fields RuntimeData, proven bool) func(addr, size uint64) bool {
 	if s := k.GoStringSymbol; s != nil {
 		return func(addr, size uint64) bool {
 			return addr >= s.Addr && size <= s.Size && addr-s.Addr <= s.Size-size && k.Sects.IsData(addr, size)
 		}
 	}
-	return k.stringTableReadOnly(fields)
+	return k.stringTableReadOnly(fields, proven)
 }
 
 // stringTableReadOnly excludes writable data and metadata by range.
-func (k *KnownInfo) stringTableReadOnly(fields RuntimeData) func(addr, size uint64) bool {
+func (k *KnownInfo) stringTableReadOnly(fields RuntimeData, proven bool) func(addr, size uint64) bool {
 	md := k.runtime.md
+	types := md.Types()
+	// Only independently bounded substrings and tables may use the
+	// shared section. A pair of adjacent words alone is insufficient.
+	prefix := types.Length
+	if end := k.runtime.typePrefixEnd; proven && end > types.Address && end-types.Address < types.Length {
+		prefix = end - types.Address
+	}
 	excluded := []stringTableRange{{fields.Data, fields.Edata - fields.Data}, {fields.BSS, fields.Ebss - fields.BSS}}
 	excluded = append(excluded,
 		stringTableRange{md.NoPtrData().Address, md.NoPtrData().Length},
-		stringTableRange{md.Types().Address, md.Types().Length},
+		stringTableRange{types.Address, prefix},
 		stringTableRange{k.PClnTabAddr, md.PCLNTab().Length})
 	// External linking can add writable C data next to the Go variables.
 	writable := k.Sects.FindSection(fields.Data, 1)
@@ -99,6 +109,14 @@ func (k *KnownInfo) stringTableReadOnly(fields RuntimeData) func(addr, size uint
 		}
 		for _, r := range excluded {
 			if addr < r.addr+r.size && r.addr < addr+size {
+				return false
+			}
+		}
+		if prefix < types.Length && addr >= types.Address && addr-types.Address < types.Length {
+			if size > types.Length-(addr-types.Address) {
+				return false
+			}
+			if _, overlap := k.KnownAddr.SymbolCovHas(addr, size); overlap {
 				return false
 			}
 		}
@@ -137,7 +155,8 @@ type stringTableReader struct {
 	isString func(addr, size uint64) bool
 	// isReadOnly applies to tables with a proven extent. The linker merges short
 	// strings with equal read-only data, such as GC masks outside go:string.
-	isReadOnly func(addr, size uint64) bool
+	isReadOnly    func(addr, size uint64) bool
+	sharedStrings bool
 }
 
 // shape compares the GC mask at a slot with the expected pointer words.
@@ -205,7 +224,7 @@ func (r *stringTableReader) slice(slot uint64) (stringTableRange, bool) {
 // character. A larger length outside a known go:string.* range could instead
 // be an unrelated count in a pointer/integer pair.
 func (r *stringTableReader) tableTarget(addr, size uint64) bool {
-	return r.isString(addr, size) || size == 1 && r.isReadOnly(addr, size)
+	return r.isString(addr, size) || (size == 1 || r.sharedStrings) && r.isReadOnly(addr, size)
 }
 
 // elements validates every element before returning any of them.

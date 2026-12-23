@@ -32,7 +32,7 @@ func (k *KnownInfo) Disasm() error {
 
 	var stringData func(uint64, uint64) bool
 	if fields, ok := k.RuntimeData(); ok && k.runtime.md != nil {
-		stringData = k.stringTableTarget(fields)
+		stringData = k.stringTableTarget(fields, true)
 	}
 	inline := k.inlineReferences()
 	added, throw := 0, 0

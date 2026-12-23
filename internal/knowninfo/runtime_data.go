@@ -21,10 +21,12 @@ type recognizedRange struct {
 }
 
 type runtimeInfo struct {
-	md         gore.Moduledata
-	fields     RuntimeData
-	mask       []byte
-	recognized []recognizedRange
+	sharedROData  bool
+	typePrefixEnd uint64
+	md            gore.Moduledata
+	fields        RuntimeData
+	mask          []byte
+	recognized    []recognizedRange
 }
 
 func (k *KnownInfo) RuntimeData() (RuntimeData, bool) {
@@ -99,6 +101,11 @@ func (k *KnownInfo) loadRuntimeData() {
 		r := RuntimeData{Data: data.Address, Edata: data.Address + data.Length, BSS: bss.Address, Ebss: bss.Address + bss.Length, GCData: ptr(gc), GCBSS: ptr(gc + 1)}
 		if initIndex != 0 && len(buf) >= (initIndex+3)*width && read(initIndex+1) == read(initIndex+2) {
 			r.InitTasks, r.InitTasksLen = ptr(initIndex), read(initIndex+1)
+		}
+		// Go 1.25 and 1.26 can place types and strings in the same
+		// section. The two words after types are etypes and rodata.
+		if len(buf) >= (gc+5)*width && ptr(gc+4) == md.Types().Address && ptr(gc+3) == md.Types().Address+md.Types().Length {
+			k.runtime.sharedROData = true
 		}
 		k.runtime.fields = r
 		return true
