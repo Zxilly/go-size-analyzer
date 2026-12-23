@@ -20,6 +20,7 @@ type RangeCheck uint8
 const (
 	NoRangeCheck RangeCheck = iota
 	CheckStringData
+	CheckSliceTable
 )
 
 type PossibleStr struct {
@@ -140,6 +141,10 @@ func (e *Extractor) Extract(start, end uint64) []PossibleStr {
 	refs = append(refs, DescriptorReferences(code, start, e.goarch, e.runtimeCalls)...)
 	for _, ref := range SubstringReferences(code, start, e.goarch, e.runtimeCalls) {
 		ref.Check = CheckStringData
+		refs = append(refs, ref)
+	}
+	for _, ref := range DomainReferences(code, start, e.goarch) {
+		ref.Check = CheckSliceTable
 		refs = append(refs, ref)
 	}
 	for _, a := range ArrayReferences(code, start, e.goarch, e.runtimeCalls) {

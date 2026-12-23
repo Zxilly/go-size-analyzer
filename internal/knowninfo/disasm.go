@@ -47,7 +47,9 @@ func (k *KnownInfo) Disasm() error {
 				ref.Copy = ref.Helper == disasm.WBMove || ref.Helper == disasm.TypedMemMove
 				ref.Read = !ref.Copy
 			}
-			if !e.ValidateReference(ref) || ref.Check == disasm.CheckStringData && (stringData == nil || !stringData(ref.Addr, ref.Size)) {
+			if !e.ValidateReference(ref) ||
+				ref.Check == disasm.CheckStringData && (stringData == nil || !stringData(ref.Addr, ref.Size)) ||
+				ref.Check == disasm.CheckSliceTable && !k.validDomain(ref) {
 				throw++
 				continue
 			}
