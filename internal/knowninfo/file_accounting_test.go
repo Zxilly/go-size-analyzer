@@ -11,6 +11,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestRelocationNamesAloneAreNotMetadata(t *testing.T) {
+	for _, name := range []string{".rel", ".rela", ".rela.dyn", ".rel.text"} {
+		require.False(t, recognizedSection(&entity.Section{Name: name}), name)
+	}
+}
+
 func TestBuildFileCoverageProjectsPhysicalPackageAndSectionSizes(t *testing.T) {
 	for _, details := range []bool{false, true} {
 		name := "summary"
