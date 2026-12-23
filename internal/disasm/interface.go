@@ -164,7 +164,7 @@ func (e *Extractor) Extract(start, end uint64) []PossibleStr {
 	}
 	if e.sliceHeader != nil && e.sliceBacking != nil {
 	nextHeader:
-		for _, candidate := range traceSliceReads(code, start, e.goarch, e.runtimeCalls, e.sliceHeader) {
+		for _, candidate := range traceSliceReads(code, start, e.goarch, e.runtimeCalls, e.possibleSlice) {
 			for _, a := range arrays {
 				if a.Header && a.Addr == candidate.Addr {
 					continue nextHeader

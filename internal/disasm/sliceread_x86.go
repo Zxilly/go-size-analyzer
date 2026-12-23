@@ -11,8 +11,13 @@ func sliceReadCandidateX86(code []byte, pc uint64, header func(uint64) bool) boo
 			continue
 		}
 		addr := pc + uint64(i+5) + uint64(int32(arrayLE.Uint32(code[i+1:])))
+		// Only retain plausible data or length loads. Long initializers
+		// can otherwise fill the buffer with unrelated globals.
+		if header != nil && !header(addr) && !header(addr-8) {
+			continue
+		}
 		for _, old := range found[:n] {
-			if (old == addr+8 || addr == old+8) && (header == nil || header(min(old, addr))) {
+			if old == addr+8 || addr == old+8 {
 				return true
 			}
 		}

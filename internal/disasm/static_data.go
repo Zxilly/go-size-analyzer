@@ -8,6 +8,16 @@ func (e *Extractor) SetSliceChecks(header func(uint64) bool, backing func(uint64
 	e.sliceHeader, e.sliceBacking = header, backing
 }
 
+// A valid backing array must fit at least one byte per element. Reject empty
+// or uninitialized headers here, then check the true stride after tracing.
+func (e *Extractor) possibleSlice(addr uint64) bool {
+	if !e.sliceHeader(addr) {
+		return false
+	}
+	_, ok := e.resolveSlice(PossibleStr{Addr: addr, Size: 1, Array: true})
+	return ok
+}
+
 // SetRuntimeCalls supplies the known entry points used to verify compiler
 // lowering patterns. The maps and resolver are immutable during extraction.
 func (e *Extractor) SetRuntimeCalls(calls map[uint64]string, resolve func(uint64, uint64) uint64) {

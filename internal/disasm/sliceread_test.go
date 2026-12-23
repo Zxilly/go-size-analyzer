@@ -23,6 +23,11 @@ func TestSliceReadHeaderFilter(t *testing.T) {
 	valid := func(addr uint64) bool { return addr == 0x3000 }
 	require.False(t, sliceReadCandidateX86(first, 0x1000, valid))
 	require.True(t, sliceReadCandidateX86(append(first, second...), 0x1000, valid))
+	var unrelated []byte
+	for range 80 {
+		unrelated = append(unrelated, first...)
+	}
+	require.False(t, sliceReadCandidateX86(unrelated, 0x1000, valid))
 
 	// ADRP X0, 0x2000; LDR X1, [X0, #4088]; ADRP X0, 0x3000;
 	// LDR X2, [X0]. Both the code and the header cross a page.
@@ -35,6 +40,11 @@ func TestSliceReadHeaderFilter(t *testing.T) {
 	ldp := sliceReadBytes(t, "000000b001887fa9")
 	require.True(t, sliceReadCandidateA64(ldp, 0x2000, cross))
 	require.False(t, sliceReadCandidateA64(ldp, 0x2000, valid))
+
+	// Adding 8 to the page register cancels the negative LDP offset.
+	adjusted := sliceReadBytes(t, "000000b00020009101887fa9")
+	require.True(t, sliceReadCandidateA64(adjusted, 0x2000, valid))
+	require.False(t, sliceReadCandidateA64(adjusted, 0x2000, cross))
 }
 
 func TestSliceReadIndexLoop(t *testing.T) {

@@ -42,22 +42,28 @@ func sliceReadCandidateA64(code []byte, pc uint64, header func(uint64) bool) boo
 	var loads [8]uint64
 	page, at := uint32(32), 0
 	var base uint64
+	var knownAt int
 	for i := 0; i+4 <= len(code); i += 4 {
 		ins := arrayLE.Uint32(code[i:])
 		switch {
 		case ins&0x9f000000 == 0x90000000:
 			page, at = ins&31, i
+			knownAt = i + 4
 			offset := signExtend(((ins>>5)&0x7ffff)<<2|((ins>>29)&3), 21) << 12
 			base = ((pc + uint64(i)) &^ 4095) + uint64(offset)
 		case i-at > 12 || ins>>5&31 != page:
+		case i == at+4 && ins&0xffc00000 == 0x91000000 && ins&31 == page:
+			// Go also materializes a global with ADRP; ADD before LDP.
+			base += uint64(ins >> 10 & 4095)
+			knownAt = i + 4
 		case ins&0xffc00000 == 0xa9400000: // LDP Xt1, Xt2, [Xn]
-			// An intervening ADD may have adjusted the page register.
-			if header == nil || i-at != 4 || header(base+uint64(signExtend(ins>>15&127, 7)*8)) {
+			// Leave untracked register adjustments to the full decoder.
+			if header == nil || i != knownAt || header(base+uint64(signExtend(ins>>15&127, 7)*8)) {
 				return true
 			}
 		case ins&0xffc00000 == 0xf9400000: // LDR Xt, [Xn]
 			addr := base + uint64(ins>>10&4095)*8
-			if header != nil && i-at == 4 && !header(addr) && !header(addr-8) {
+			if header != nil && i == knownAt && !header(addr) && !header(addr-8) {
 				continue
 			}
 			word := (ins >> 10) & 511
