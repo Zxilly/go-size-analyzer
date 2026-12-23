@@ -18,6 +18,7 @@ type PossibleStr struct {
 	Size           uint64
 	Header         bool
 	TypeAddr       uint64
+	PC             uint64 // instruction accessing a static object, if known
 	Copy           bool
 	Read           bool
 	Jump           bool

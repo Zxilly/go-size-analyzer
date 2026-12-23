@@ -11,7 +11,8 @@ import (
 var arrayBuffers sync.Pool
 
 // ArrayReferences finds the arrays read by compiler-generated map literal
-// loops and checked global slice indexing. A Header result identifies a
+// loops, checked global slice indexing and checked fixed-size array indexing.
+// A Header result identifies a
 // slice variable; its Size is the element stride, pending header validation.
 // Other results name a statically addressed array and give a byte count.
 func ArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]string) []PossibleStr {
@@ -42,6 +43,7 @@ func ArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]strin
 	}
 	ops := decode((*buf)[:0], code, pc)
 	var refs []PossibleStr
+	joined := false
 	for i, op := range ops {
 		switch op.kind {
 		case arrayZero:
@@ -51,6 +53,17 @@ func ArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]strin
 		case arrayGlobal:
 			if ref, ok := sliceArray(ops, i, calls); ok {
 				refs = append(refs, ref)
+			}
+		case arrayCmpN, arrayCmp:
+			if i+2 >= len(ops) || !indexGuard(ops, ops[i+1], calls) {
+				continue
+			}
+			if !joined {
+				markJoins(ops)
+				joined = true
+			}
+			if ref, ok := boundsArray(ops, i, code, pc, arch); ok {
+				refs = appendBounds(refs, ref)
 			}
 		default:
 			continue
@@ -69,6 +82,7 @@ func ArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]strin
 type arrayOp struct {
 	pc, addr                                   uint64
 	kind, dst, base, index, scale, width, pair uint8
+	branch, join                               bool // addr is a branch target; pc is one
 }
 
 const (
@@ -93,6 +107,7 @@ const (
 	arraySpill
 	arrayRestore
 	arrayInc
+	arrayConst
 )
 
 func mapAssign(name string) bool { return strings.HasPrefix(name, "mapassign") }
@@ -108,11 +123,21 @@ func panicCall(ops []arrayOp, i int, calls map[uint64]string) bool {
 			name := calls[op.addr]
 			return isBoundsCall(name)
 		}
-		if op.kind != arrayPass && op.kind != arrayMove {
+		if op.kind != arrayPass && op.kind != arrayMove && op.kind != arrayConst {
 			return false
 		}
 	}
 	return false
+}
+
+// indexGuard reports whether branch leaves for a bounds-check panic when the
+// preceding unsigned comparison finds the index too large.
+func indexGuard(ops []arrayOp, branch arrayOp, calls map[uint64]string) bool {
+	if branch.kind != arrayHS && branch.kind != arrayLS || branch.addr <= branch.pc {
+		return false
+	}
+	target, ok := arrayOpAt(ops, branch.addr)
+	return ok && panicCall(ops, target, calls)
 }
 
 // Match both loop layouts: JL back to the body, or JGE out of a
@@ -230,8 +255,9 @@ func sliceArray(ops []arrayOp, start int, calls map[uint64]string) (PossibleStr,
 			}
 		case arrayMove:
 			slots[op.dst] = slots[op.base]
-		case arrayZero, arrayClear, arrayAdd, arrayShift:
-			slots[op.dst] = 0
+		case arrayZero, arrayClear, arrayAdd, arrayShift, arrayRestore, arrayLoad, arrayAddress, arrayConst, arrayInc:
+			// Only the written registers lose their header word.
+			slots[op.dst], slots[op.pair] = 0, 0
 		case arrayPass, arraySpill:
 		case arrayGE:
 			if op.addr <= op.pc {
@@ -257,14 +283,7 @@ func sliceArray(ops []arrayOp, start int, calls map[uint64]string) (PossibleStr,
 			default:
 				continue
 			}
-			if idx == 0 || slots[length] < 8 || cond.addr <= cond.pc {
-				return none, false
-			}
-			target := i + 2
-			for target < len(ops) && target < i+128 && ops[target].pc < cond.addr {
-				target++
-			}
-			if target >= len(ops) || ops[target].pc != cond.addr || !panicCall(ops, target, calls) {
+			if idx == 0 || slots[length] < 8 || !indexGuard(ops, cond, calls) {
 				return none, false
 			}
 			header := slots[length] - 8
@@ -275,8 +294,12 @@ func sliceArray(ops []arrayOp, start int, calls map[uint64]string) (PossibleStr,
 				}
 			}
 			trace.regs[idx] = arrayValue{stride: 1}
-			for _, next := range ops[i+2 : min(i+16, target)] {
+			for _, next := range ops[i+2 : min(i+16, len(ops))] {
+				if next.pc >= cond.addr {
+					break
+				}
 				if next.kind == arrayGlobal && next.addr == header {
+					trace.regs[next.pair] = arrayValue{}
 					trace.regs[next.dst] = arrayValue{addr: header}
 					continue
 				}
@@ -364,7 +387,7 @@ func (t *arrayTrace) step(op arrayOp) bool {
 			}
 			v = arrayValue{}
 		}
-	case arrayClear, arrayZero:
+	case arrayClear, arrayZero, arrayRestore, arrayConst:
 	default:
 		return false
 	}

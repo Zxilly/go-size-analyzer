@@ -1,7 +1,8 @@
 package disasm
 
 func arrayCandidateARM(code []byte, pc uint64, calls map[uint64]string) bool {
-	var paired, bounds bool
+	var paired, bounds, fixed bool
+	guard := -1 // latest B.HS following a 64-bit comparison
 	for i := 0; i+4 <= len(code); i += 4 {
 		ins := arrayLE.Uint32(code[i:])
 		if ins&0xfc000000 == 0x94000000 {
@@ -14,8 +15,17 @@ func arrayCandidateARM(code []byte, pc uint64, calls map[uint64]string) bool {
 		if ins&0xffc00000 == 0xa9400000 && i >= 8 && arrayLE.Uint32(code[i-8:])&0x9f000000 == 0x90000000 {
 			paired = true
 		}
+		if ins&0xff00001f == 0x54000002 && i >= 4 {
+			cmp := arrayLE.Uint32(code[i-4:])
+			if cmp&0xff80001f == 0xf100001f || cmp&0xffe0fc1f == 0xeb00001f {
+				guard = i
+			}
+		}
+		if ins&0x9f000000 == 0x90000000 && guard >= 0 && i-guard <= 4*boundsWindow {
+			fixed = true
+		}
 	}
-	return paired && bounds
+	return bounds && (paired || fixed)
 }
 
 func arrayDecodeARM(ops []arrayOp, code []byte, pc uint64) []arrayOp {
@@ -29,8 +39,10 @@ func arrayDecodeARM(ops []arrayOp, code []byte, pc uint64) []arrayOp {
 			if ins>>31 == 1 {
 				op.kind = arrayCall
 			}
+			op.branch = op.kind == arrayJump
 			op.addr = pc + uint64(signExtend(ins&0x3ffffff, 26)*4)
 		case ins&0xff000010 == 0x54000000: // B.cond
+			op.branch = true
 			op.addr = pc + uint64(signExtend(ins>>5&0x7ffff, 19)*4)
 			switch ins & 15 {
 			case 2:
@@ -44,9 +56,31 @@ func arrayDecodeARM(ops []arrayOp, code []byte, pc uint64) []arrayOp {
 			default:
 				op.kind = arrayStop
 			}
-		case ins&0xffc0001f == 0xf100001f: // CMP immediate
+		case ins&0x7e000000 == 0x34000000: // CBZ, CBNZ
+			op.branch = true
+			op.addr = pc + uint64(signExtend(ins>>5&0x7ffff, 19)*4)
+		case ins&0x7e000000 == 0x36000000: // TBZ, TBNZ
+			op.branch = true
+			op.addr = pc + uint64(signExtend(ins>>5&0x3fff, 14)*4)
+		case ins&0xff80001f == 0xf100001f: // CMP immediate
 			op.kind = arrayCmpN
-			op.addr = uint64(ins >> 10 & 4095)
+			op.addr = uint64(ins>>10&4095) << (ins >> 22 & 1 * 12)
+		case ins&0x7f800000 == 0x52800000: // MOVZ
+			op.kind = arrayConst
+			op.addr = uint64(ins>>5&0xffff) << (ins >> 21 & 3 * 16)
+		case ins&0xff800000 == 0xf2800000: // MOVK
+			op.kind = arrayClear
+			op.base = 0
+			if n := len(ops); n > 0 && ops[n-1].kind == arrayConst && ops[n-1].dst == rd {
+				shift := ins >> 21 & 3 * 16
+				op.kind = arrayConst
+				op.addr = ops[n-1].addr&^(0xffff<<shift) | uint64(ins>>5&0xffff)<<shift
+			}
+		case ins&0xff8003e0 == 0xb20003e0: // MOV with a logical immediate
+			if value, ok := armLogicalImmediate(ins); ok {
+				op.kind = arrayConst
+				op.addr = value
+			}
 		case ins&0xffe0fc1f == 0xeb00001f: // CMP register
 			op.kind = arrayCmp
 			op.index = rm

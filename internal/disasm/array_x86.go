@@ -45,7 +45,7 @@ func arrayCandidateX86(code []byte, pc uint64, calls map[uint64]string) bool {
 			return true
 		}
 	}
-	return false
+	return boundsCandidateX86(code)
 }
 
 func arrayDecodeX86(ops []arrayOp, code []byte, pc uint64) []arrayOp {
@@ -61,6 +61,9 @@ func arrayDecodeX86(ops []arrayOp, code []byte, pc uint64) []arrayOp {
 		op.dst = uint8(x86Register(dst) + 1)
 		reg := uint8(x86Register(src) + 1)
 		imm, isImm := src.(x86asm.Imm)
+		if rel, ok := dst.(x86asm.Rel); ok && inst.Op != x86asm.CALL {
+			op.addr, op.branch = pc+uint64(rel), true
+		}
 		switch inst.Op {
 		case x86asm.JMP, x86asm.JL, x86asm.JGE, x86asm.JAE, x86asm.JBE, x86asm.CALL:
 			if rel, ok := dst.(x86asm.Rel); ok {
@@ -133,6 +136,9 @@ func arrayDecodeX86(ops []arrayOp, code []byte, pc uint64) []arrayOp {
 
 func decodeArrayOperand(op *arrayOp, inst *x86asm.Inst, pc uint64, reg uint8) {
 	dst, src := inst.Args[0], inst.Args[1]
+	if r, ok := dst.(x86asm.Reg); ok && r < x86asm.EAX {
+		return // a partial register write is not tracked
+	}
 	switch mem := src.(type) {
 	case x86asm.Mem:
 		if mem.Segment != 0 || inst.AddrSize != 64 {
@@ -182,6 +188,16 @@ func decodeArrayOperand(op *arrayOp, inst *x86asm.Inst, pc uint64, reg uint8) {
 			if inst.Op == x86asm.MOV && inst.DataSize == 64 {
 				op.kind = arrayMove
 				op.base = reg
+			}
+		}
+	case x86asm.Imm:
+		if _, ok := dst.(x86asm.Mem); ok {
+			op.kind = arrayPass
+		} else if op.dst != 0 {
+			op.kind = arrayConst
+			op.addr = uint64(mem)
+			if inst.DataSize == 32 {
+				op.addr = uint64(uint32(mem))
 			}
 		}
 	default:
