@@ -42,6 +42,8 @@ func ArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]strin
 			if ref, ok := sliceArray(ops, i, calls); ok {
 				refs = append(refs, ref)
 			}
+		default:
+			continue
 		}
 	}
 	return refs
@@ -56,7 +58,7 @@ type arrayOp struct {
 }
 
 const (
-	_ uint8 = iota
+	arrayStop uint8 = iota
 	arrayPass
 	arrayClear
 	arrayZero
@@ -177,11 +179,11 @@ func mapArrays(ops []arrayOp, start int, calls map[uint64]string, arch string, r
 			// value array can also be an unrelated pair of integers.
 			keyPtr, keyLen := 2, 8 // amd64 CX, DI
 			if arch == "arm64" {
-				keyPtr, keyLen = 3, 4
-			} // arm64 R2, R3
+				keyPtr, keyLen = 3, 4 // arm64 R2, R3
+			}
 			for _, a := range trace.reads {
-				strings := name == "mapassign_faststr" && a.stride == 16 && trace.word[keyPtr] == a.addr && trace.word[keyLen] == a.addr+8
-				refs = append(refs, PossibleStr{Addr: a.addr, Size: count * a.stride, Array: true, StringElements: strings})
+				stringKeys := name == "mapassign_faststr" && a.stride == 16 && trace.word[keyPtr] == a.addr && trace.word[keyLen] == a.addr+8
+				refs = append(refs, PossibleStr{Addr: a.addr, Size: count * a.stride, Array: true, StringElements: stringKeys})
 			}
 			return refs
 		}

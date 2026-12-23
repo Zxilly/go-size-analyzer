@@ -41,6 +41,8 @@ func arrayDecodeARM(ops []arrayOp, code []byte, pc uint64) []arrayOp {
 				op.kind = arrayGE
 			case 11:
 				op.kind = arrayLT
+			default:
+				op.kind = arrayStop
 			}
 		case ins&0xffc0001f == 0xf100001f: // CMP immediate
 			op.kind = arrayCmpN
@@ -134,6 +136,8 @@ func arrayDecodeARM(ops []arrayOp, code []byte, pc uint64) []arrayOp {
 			op.kind = arrayClear // SXTW, ADD with LSR #63, stack address
 		case ins == 0xd503201f:
 			op.kind = arrayPass // NOP
+		default:
+			op.kind = arrayStop
 		}
 		// Register 31 is the zero register or stack pointer.
 		op.dst &= 31

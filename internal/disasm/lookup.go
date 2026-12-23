@@ -19,6 +19,8 @@ func ScalarLookup(code []byte, pc uint64, arch string) (PossibleStr, bool) {
 		base, count, width = lookupX86(code, pc)
 	case "arm64":
 		base, count, width = lookupARM(code, pc)
+	default:
+		return PossibleStr{}, false
 	}
 	// The compiler requires at least four cases. Keep bounds independent
 	// of the size of the untrusted input, even for a synthetic comparison.
@@ -28,7 +30,7 @@ func ScalarLookup(code []byte, pc uint64, arch string) (PossibleStr, bool) {
 	return PossibleStr{Addr: base, Size: count * width, Array: true}, true
 }
 
-func lookupX86(code []byte, pc uint64) (uint64, uint64, uint64) {
+func lookupX86(code []byte, pc uint64) (address, count, width uint64) {
 	if code[0]&0xfe != 0x48 || code[1] != 0x83 && code[1] != 0x81 {
 		return 0, 0, 0
 	}
@@ -72,7 +74,7 @@ func lookupX86(code []byte, pc uint64) (uint64, uint64, uint64) {
 	return addr, uint64(last) + 1, uint64(m.Scale)
 }
 
-func lookupARM(code []byte, pc uint64) (uint64, uint64, uint64) {
+func lookupARM(code []byte, pc uint64) (address, count, width uint64) {
 	if len(code) < 28 {
 		return 0, 0, 0
 	}
