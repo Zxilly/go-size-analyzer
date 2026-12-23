@@ -12,7 +12,7 @@ import (
 
 // Traverse statically typed aggregates and initialized, file-backed pointers.
 // These are references from a variable, not declarations of the target objects.
-// Interfaces and other runtime-managed containers need a dynamic-type model.
+// Interfaces are resolved later when the runtime types and itabs are available.
 type typedDataWalker struct {
 	memory     MemoryReader
 	references map[dwarf.Type]bool
@@ -86,11 +86,14 @@ func underlying(t dwarf.Type) dwarf.Type {
 }
 
 func (w *typedDataWalker) hasReferences(t dwarf.Type, depth int) bool {
-	if t == nil || depth >= 32 || w.runtimeManaged(t) {
+	if t == nil || depth >= 32 {
 		return false
 	}
 	if value, ok := w.references[t]; ok {
 		return value
+	}
+	if w.runtimeManaged(t) {
+		return w.isInterfaceSlot(t)
 	}
 	w.references[t] = false
 	result := false
@@ -115,6 +118,19 @@ func (w *typedDataWalker) hasReferences(t dwarf.Type, depth int) bool {
 	}
 	w.references[t] = result
 	return result
+}
+
+func (w *typedDataWalker) isInterfaceSlot(t dwarf.Type) bool {
+	width := w.memory.InterfaceWord
+	if width != 4 && width != 8 {
+		return false
+	}
+	typ, ok := underlying(t).(*dwarf.StructType)
+	if !ok || typ.Incomplete || typ.Kind == "union" || typ.Size() != int64(2*width) {
+		return false
+	}
+	return w.memory.Kinds[t] == 20 || w.memory.Kinds[typ] == 20 ||
+		typ.StructName == "runtime.iface" || typ.StructName == "runtime.eface"
 }
 
 func (w *typedDataWalker) runtimeManaged(t dwarf.Type) bool {
@@ -253,6 +269,8 @@ func (w *typedDataWalker) walk(t dwarf.Type, addr uint64, prefix string, depth i
 		w.pointer(typ, addr, prefix, depth)
 	case *dwarf.StructType:
 		switch {
+		case w.isInterfaceSlot(t):
+			w.contents = append(w.contents, Content{Addr: addr, Size: uint64(typ.Size()), InterfaceSlot: true})
 		case w.isString(typ):
 			pointer, size, err := readString(typ, addr, w.memory)
 			if err != nil {

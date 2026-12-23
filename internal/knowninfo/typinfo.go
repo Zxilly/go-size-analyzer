@@ -114,9 +114,11 @@ func (k *KnownInfo) AnalyzeTypes() error {
 		"auxAttributed", auxAttributed,
 	)
 
-	if err := k.analyzeItabs(md, typeAddrCache); err != nil {
+	itabs := make(map[uint64]*gore.GoType)
+	if err := k.analyzeItabs(md, typeAddrCache, itabs); err != nil {
 		return fmt.Errorf("type analysis itabs: %w", err)
 	}
+	k.findStaticInterfaces(md, typeAddrCache, itabs)
 
 	return nil
 }
@@ -254,7 +256,7 @@ func readPtr(data []byte, off uint64, ptrSize int, order binary.ByteOrder) uint6
 
 // analyzeItabs attributes interface tables from either Go layout to their
 // concrete type's package. The dependency resolves the table addresses.
-func (k *KnownInfo) analyzeItabs(md gore.Moduledata, typeAddrCache map[uint64]*gore.GoType) error {
+func (k *KnownInfo) analyzeItabs(md gore.Moduledata, typeAddrCache, itabs map[uint64]*gore.GoType) error {
 	itabAddrs, err := md.ITabLinksData()
 	if err != nil {
 		return fmt.Errorf("reading interface table addresses: %w", err)
@@ -327,6 +329,8 @@ func (k *KnownInfo) analyzeItabs(md gore.Moduledata, typeAddrCache map[uint64]*g
 		if itabSize == 0 || firstFunc == 0 {
 			// Only the fixed header and first function slot are certain.
 			itabSize = minItabSize
+		} else if goType != nil {
+			itabs[itabAddr] = goType
 		}
 
 		var ownerPath string

@@ -39,6 +39,9 @@ type Function struct {
 	pkg          *Package
 }
 
+// Package returns the package whose code contains the function.
+func (f *Function) Package() *Package { return f.pkg }
+
 func (f *Function) CodeRegions(yield func(AddrPos) bool) {
 	if len(f.Ranges) == 0 {
 		yield(AddrPos{Addr: f.Addr, Size: f.CodeSize, Type: AddrTypeText})

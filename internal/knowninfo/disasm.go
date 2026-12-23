@@ -67,6 +67,7 @@ func (k *KnownInfo) Disasm() error {
 			source := entity.AddrSourceDisasm
 			if r.ref.Read {
 				source = entity.AddrSourceStaticRead
+				k.RecordInterfaceLoad(r.ref.Addr, r.ref.Size, r.fn)
 			}
 			k.KnownAddr.InsertDisasm(r.ref.Addr, r.ref.Size, r.fn, source)
 		}

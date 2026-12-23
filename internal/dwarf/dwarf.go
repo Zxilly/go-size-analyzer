@@ -13,6 +13,9 @@ type Content struct {
 	Name string
 	Addr uint64
 	Size uint64
+	// InterfaceSlot marks a header to resolve with Go's runtime type table.
+	// The header itself is already covered by the containing variable.
+	InterfaceSlot bool
 }
 
 // SizeForDWARFVar need addr because it may in .bss section

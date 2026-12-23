@@ -22,10 +22,18 @@ func (k *KnownInfo) AnalyzeWasmStrings() {
 			continue
 		}
 		for _, p := range e.Resolve(e.ExtractWasm(body)) {
+			// A statically initialized pointer word can straddle sparse
+			// segments. Its value is available in linear memory even when
+			// the whole word is not represented in the file.
+			if p.Read || p.Copy {
+				k.RecordInterfaceLoad(p.Addr, p.Size, fn)
+			}
 			if e.ValidateReference(p) {
 				source := entity.AddrSourceDisasm
 				if p.Copy {
 					source = entity.AddrSourceStaticCopy
+				} else if p.Read {
+					source = entity.AddrSourceStaticRead
 				}
 				k.KnownAddr.InsertDisasm(p.Addr, p.Size, fn, source)
 				count++

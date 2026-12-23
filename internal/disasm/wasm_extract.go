@@ -1,6 +1,10 @@
 package disasm
 
-import "github.com/eliben/watgo/wasmir"
+import (
+	"math"
+
+	"github.com/eliben/watgo/wasmir"
+)
 
 type wasmValue struct {
 	word     trackedWord
@@ -117,10 +121,20 @@ func (e *Extractor) ExtractWasm(body []wasmir.Instruction) []PossibleStr {
 			}
 			addr := pop()
 			v := wasmValue{}
-			if !addr.relative && addr.word.kind == wordConstant && inst.MemoryIndex == 0 {
+			// Go uses memory32 even when uintptr is 64 bits. The offset
+			// immediate is added without wrapping the effective address.
+			if !addr.relative && addr.word.kind == wordConstant && inst.MemoryIndex == 0 &&
+				addr.word.value <= math.MaxUint32 && inst.MemoryOffset <= math.MaxUint32-addr.word.value {
 				v.word = trackedWord{kind: wordLoad, value: addr.word.value + inst.MemoryOffset, age: s.clock}
+				width := word
 				if word == 4 && inst.Kind == wasmir.InstrI64Load {
 					v.word.kind = wordHeaderLoad
+					width = 8
+				}
+				if v.word.value <= 1<<32-width {
+					s.result[PossibleStr{Addr: v.word.value, Size: width, Read: true}] = struct{}{}
+				} else {
+					v = wasmValue{}
 				}
 			}
 			push(v)

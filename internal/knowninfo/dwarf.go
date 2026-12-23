@@ -73,9 +73,13 @@ func (k *KnownInfo) AddDwarfVariable(entry *dwarf.Entry, d *dwarf.Data, pkg *ent
 		return
 	}
 
-	contents, typSize, err := dwarfutil.SizeForDWARFVar(d, entry, addr, dwarfutil.MemoryReader{
+	memory := dwarfutil.MemoryReader{
 		Read: k.Wrapper.ReadAddr, ByteOrder: order, Limit: k.Size, Resolve: k.convertAddr, Kinds: k.dwarfKinds, Valid: k.Sects.IsData,
-	})
+	}
+	if isGo {
+		memory.InterfaceWord = ptrSize
+	}
+	contents, typSize, err := dwarfutil.SizeForDWARFVar(d, entry, addr, memory)
 	if err != nil {
 		if isGo {
 			slog.Warn(fmt.Sprintf("Failed to load DWARF var %s: %v", dwarfutil.EntryPrettyPrint(entry), err))
@@ -101,6 +105,12 @@ func (k *KnownInfo) AddDwarfVariable(entry *dwarf.Entry, d *dwarf.Data, pkg *ent
 
 	if len(contents) > 0 {
 		for _, content := range contents {
+			if content.InterfaceSlot {
+				if k.Sects.IsData(content.Addr, content.Size) {
+					k.recordInterfaceSlot(content.Addr, pkg)
+				}
+				continue
+			}
 			if content.Size == 0 {
 				slog.Debug(fmt.Sprintf("zero size for %s", entryName))
 				continue

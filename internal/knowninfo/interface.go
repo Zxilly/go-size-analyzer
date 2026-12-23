@@ -1,0 +1,202 @@
+package knowninfo
+
+import (
+	"cmp"
+	"encoding/binary"
+	"reflect"
+	"slices"
+
+	"github.com/ZxillyFork/gore"
+
+	"github.com/Zxilly/go-size-analyzer/internal/entity"
+)
+
+// A typed interface slot and the storage it references need not belong to
+// the same package. Keep the slot until instruction analysis supplies any
+// additional users, then record references only.
+type interfaceTarget struct {
+	slot, addr, size uint64
+}
+
+const maxInterfaceSlots = 1 << 16
+
+func (k *KnownInfo) recordInterfaceSlot(addr uint64, pkg *entity.Package) {
+	if pkg == nil {
+		return
+	}
+	if k.interfaceSlots == nil {
+		k.interfaceSlots = make(map[uint64][]*entity.Package)
+	}
+	owners := k.interfaceSlots[addr]
+	if len(owners) == 0 && len(k.interfaceSlots) >= maxInterfaceSlots {
+		return
+	}
+	if len(owners) < 64 && !slices.Contains(owners, pkg) {
+		k.interfaceSlots[addr] = append(owners, pkg)
+	}
+}
+
+// RecordInterfaceLoad joins a verified instruction read/copy to the data
+// word of an interface. Reading just its dynamic type proves no payload use.
+func (k *KnownInfo) RecordInterfaceLoad(addr, size uint64, fn *entity.Function) {
+	targets := k.interfaceTargets
+	if len(targets) == 0 || fn == nil || size > ^uint64(0)-addr {
+		return
+	}
+	ptr, _ := ptrSizeAndOrder(k.Wrapper.GoArch())
+	word := uint64(ptr)
+	if size < word || addr > targets[len(targets)-1].slot+word || addr+size < targets[0].slot+2*word {
+		return
+	}
+	i, _ := slices.BinarySearchFunc(targets, addr, func(t interfaceTarget, a uint64) int {
+		return cmp.Compare(t.slot+word, a)
+	})
+	// Bound the work induced by repeated large memory.copy instructions.
+	for _, t := range targets[i:min(len(targets), i+256)] {
+		if t.slot+2*word > addr+size {
+			break
+		}
+		k.recordInterfaceSlot(t.slot, fn.Package())
+	}
+}
+
+// AnalyzeInterfaceReferences materializes the intersection of validated
+// interface values and identified slot users. Neither the dynamic type's
+// package nor a neighboring symbol supplies evidence of a user.
+func (k *KnownInfo) AnalyzeInterfaceReferences() {
+	for _, t := range k.interfaceTargets {
+		for _, pkg := range k.interfaceSlots[t.slot] {
+			sym := entity.NewSymbol("interface.data", t.addr, t.size, entity.AddrTypeData)
+			sym.Role, sym.Boundary = entity.AddrRoleReference, "encoded"
+			if ap := k.KnownAddr.InsertSymbol(sym, pkg, entity.AddrSourceStaticInterface); ap != nil {
+				pkg.AddSymbolCoverage(ap)
+			}
+		}
+	}
+	k.interfaceTargets = nil
+	k.interfaceSlots = nil
+}
+
+func (k *KnownInfo) findStaticInterfaces(md gore.Moduledata, types, itabs map[uint64]*gore.GoType) {
+	data, noptr := md.Data(), md.NoPtrData()
+	width, order := ptrSizeAndOrder(k.Wrapper.GoArch())
+	word := uint64(width)
+	if data.Length < 2*word || data.Length/word > 32<<20 || !k.Sects.IsData(data.Address, data.Length) {
+		return
+	}
+	mask := k.DataMask()
+	if len(mask) == 0 && len(k.interfaceSlots) == 0 {
+		return
+	}
+	// The compiler's typebits.Set marks only the second word of an
+	// interface as a GC pointer. A matching bit pattern alone is never
+	// sufficient: require an exact itab or runtime type and a slot user.
+	layouts := make(map[uint64]interfaceLayout)
+	for off := uint64(0); off+2*word <= data.Length; {
+		// Include one extra word so headers spanning chunks are read once.
+		n := min(uint64(1<<20), data.Length-off-word)
+		buf, err := k.Wrapper.ReadAddr(data.Address+off, n+word)
+		if err != nil || uint64(len(buf)) != n+word {
+			return
+		}
+		for i := uint64(0); i+word <= n; i += word {
+			slot := data.Address + off + i
+			idx := (off + i) / word
+			if len(mask) > 0 {
+				if idx+1 >= uint64(len(mask)) || mask[idx] != 0 || mask[idx+1] != 1 {
+					continue
+				}
+			} else if len(k.interfaceSlots[slot]) == 0 {
+				continue
+			}
+			// ReadAddr already applies ELF relative relocations. Decode
+			// Mach-O chained words from the buffer, avoiding one random
+			// file read per scalar/pointer pair.
+			raw := readPtr(buf, i, width, order)
+			if raw == 0 {
+				continue
+			}
+			tab := k.convertAddr(raw)
+			t := itabs[tab]
+			if t == nil {
+				t = types[tab]
+			}
+			if t == nil || tab == 0 {
+				continue
+			}
+			rawTarget := readPtr(buf, i+word, width, order)
+			if rawTarget == 0 {
+				continue
+			}
+			target := k.convertAddr(rawTarget)
+			layout, ok := layouts[t.Addr]
+			if !ok {
+				layout = k.interfaceStorage(t, md.Types(), width, order)
+				layouts[t.Addr] = layout
+			}
+			if target == 0 || layout.size == 0 || target%layout.align != 0 || !k.Sects.IsData(target, layout.size) {
+				continue
+			}
+			// A pointer may address a scalar field inside an object with
+			// pointers. Only boxed scalars must reside in noptrdata.
+			inData := target >= data.Address && layout.size <= data.Length && target-data.Address <= data.Length-layout.size
+			inNoptr := target >= noptr.Address && layout.size <= noptr.Length && target-noptr.Address <= noptr.Length-layout.size
+			if !(inData && (layout.direct || layout.ptrBytes > 0) || inNoptr && layout.ptrBytes == 0) {
+				continue
+			}
+			if len(k.interfaceSlots[slot]) == 0 {
+				if a, found := k.KnownAddr.SymbolAddrSpace.Get(slot); found && a.SourceType == entity.AddrSourceSymbol &&
+					a.Boundary == "symbol" && a.Size == 2*word {
+					k.recordInterfaceSlot(slot, a.Pkg)
+				}
+			}
+			k.interfaceTargets = append(k.interfaceTargets, interfaceTarget{slot, target, layout.size})
+			if len(k.interfaceTargets) >= maxInterfaceSlots {
+				return
+			}
+		}
+		off += n
+	}
+}
+
+type interfaceLayout struct {
+	size, ptrBytes, align uint64
+	direct                bool
+}
+
+// abi.Type.Size_ measures a value. GoType.FlatSize measures its descriptor.
+// KindDirectIface moved to TFlagDirectIface; both use bit 5. Direct pointer
+// values reference an element (possibly an interior field), not a boxed
+// pointer. Other direct forms need additional runtime-specific layouts.
+func (k *KnownInfo) interfaceStorage(t *gore.GoType, region gore.ModuleDataSection, width int, order binary.ByteOrder) interfaceLayout {
+	word := uint64(width)
+	header := 2*word + 8
+	for depth := 0; depth < 2; depth++ {
+		if t == nil || t.Addr < region.Address || header > region.Length || t.Addr-region.Address > region.Length-header {
+			return interfaceLayout{}
+		}
+		buf, err := k.Wrapper.ReadAddr(t.Addr, header)
+		if err != nil || uint64(len(buf)) != header || reflect.Kind(buf[header-1]&31) != t.Kind {
+			return interfaceLayout{}
+		}
+		size := readPtr(buf, 0, width, order)
+		ptrBytes := readPtr(buf, word, width, order)
+		align := uint64(buf[header-3])
+		if size == 0 || size > k.Size || ptrBytes > size || ptrBytes%word != 0 ||
+			align == 0 || align > word || align&(align-1) != 0 || size%align != 0 {
+			return interfaceLayout{}
+		}
+		direct := (buf[header-4]|buf[header-1])&32 != 0
+		if direct != (size == word && ptrBytes == word) {
+			return interfaceLayout{}
+		}
+		if depth == 1 || !direct {
+			return interfaceLayout{size, ptrBytes, align, depth == 1}
+		}
+		if t.Kind != reflect.Pointer || size != word || ptrBytes != word {
+			return interfaceLayout{}
+		}
+		t = t.Element
+	}
+	return interfaceLayout{}
+}

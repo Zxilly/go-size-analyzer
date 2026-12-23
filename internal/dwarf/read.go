@@ -19,6 +19,8 @@ type MemoryReader struct {
 	Resolve   func(uint64) uint64
 	Kinds     map[dwarf.Type]int64
 	Valid     func(uint64, uint64) bool
+	// InterfaceWord opts into reporting Go interface slots of this word size.
+	InterfaceWord int
 }
 
 func (m MemoryReader) resolve(addr uint64) uint64 {
