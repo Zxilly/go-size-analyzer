@@ -233,6 +233,16 @@ func (w *WasmWrapper) FileAddressMappings() []entity.FileMapping {
 	return w.fileMappings
 }
 
+// FileDataOverlaps reports whether a complete instruction read fits in
+// memory and at least one of its bytes is backed by a data segment. Go can
+// omit leading zero bytes of a pointer when splitting sparse initializers.
+func (w *WasmWrapper) FileDataOverlaps(addr, size uint64) bool {
+	if size == 0 || addr > uint64(len(w.memory)) || size > uint64(len(w.memory))-addr {
+		return false
+	}
+	return w.FileDataIntervals([]entity.AddrPos{{Addr: addr, Size: size}}) != 0
+}
+
 func (w *WasmWrapper) FileDataContains(addr, size uint64) bool {
 	w.normalizeFileMappings()
 	if size == 0 || addr > uint64(len(w.memory)) || size > uint64(len(w.memory))-addr {

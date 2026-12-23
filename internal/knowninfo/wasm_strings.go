@@ -28,7 +28,9 @@ func (k *KnownInfo) AnalyzeWasmStrings() {
 			if p.Read || p.Copy {
 				k.RecordInterfaceLoad(p.Addr, p.Size, fn)
 			}
-			if e.ValidateReference(p) {
+			// Only exact loads can use partial backing. Keep the stricter
+			// starting-byte check for inferred strings and bulk copies.
+			if e.ValidateReference(p) || (p.Read && w.FileDataOverlaps(p.Addr, p.Size)) {
 				source := entity.AddrSourceDisasm
 				if p.Copy {
 					source = entity.AddrSourceStaticCopy

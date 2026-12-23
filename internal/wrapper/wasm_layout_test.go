@@ -9,6 +9,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestWasmSparsePointerRead(t *testing.T) {
+	w := &WasmWrapper{memory: make([]byte, 64)}
+	w.addFileMapping(entity.FileMapping{Addr: 34, FileRange: entity.FileRange{Offset: 80, Size: 2}})
+	require.False(t, w.FileDataContains(32, 8))
+	require.True(t, w.FileDataOverlaps(32, 8))
+	require.Equal(t, uint64(2), w.FileDataIntervals([]entity.AddrPos{{Addr: 32, Size: 8}}))
+	require.False(t, w.FileDataOverlaps(26, 8))
+	require.False(t, w.FileDataOverlaps(36, 8))
+	require.False(t, w.FileDataOverlaps(32, 33))
+	require.False(t, w.FileDataOverlaps(32, ^uint64(0)))
+}
+
 func TestWasmRawMappingsPreserveDuplicateCustomSections(t *testing.T) {
 	data := []byte{0, 97, 115, 109, 1, 0, 0, 0, 0, 2, 1, 'x', 0, 2, 1, 'x', 11, 9, 1, 0, 0x41, 0x20, 0x0b, 3, 'a', 'b', 'c'}
 	w := &WasmWrapper{}
