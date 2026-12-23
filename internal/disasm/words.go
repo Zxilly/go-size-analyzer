@@ -130,3 +130,24 @@ func (s *wordTracker) candidates() []PossibleStr {
 	}
 	return out
 }
+
+type memoryCalls struct{ equal, move uint64 }
+
+// runtime.memequal and runtime.memmove both take two pointers and a
+// byte count. Only the second argument of memmove is a source. Do not
+// follow dynamic pointers or assume a length from the surrounding data.
+func (s *wordTracker) memoryOperands(abi []int, move bool) {
+	n := s.get(abi[2])
+	if n.kind != wordConstant || n.value == 0 {
+		return
+	}
+	for i, r := range abi[:2] {
+		if move && i == 0 {
+			continue
+		}
+		a := s.get(r)
+		if a.kind == wordAddress && a.value != 0 && a.value+n.value >= a.value {
+			s.result[PossibleStr{Addr: a.value, Size: n.value, Read: !move, Copy: move}] = struct{}{}
+		}
+	}
+}

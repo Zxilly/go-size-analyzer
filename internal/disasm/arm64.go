@@ -35,10 +35,10 @@ func armLogicalImmediate(ins uint32) (uint64, bool) {
 }
 
 func extractArm64(code []byte, pc uint64) []PossibleStr {
-	return extractArm64WithBarriers(code, pc, nil)
+	return extractArm64WithCalls(code, pc, nil, memoryCalls{})
 }
 
-func extractArm64WithBarriers(code []byte, pc uint64, calls barrierCalls) []PossibleStr {
+func extractArm64WithCalls(code []byte, pc uint64, calls barrierCalls, mem memoryCalls) []PossibleStr {
 	s := newWordTracker()
 	var barrierEnd uint64
 	for len(code) >= 4 {
@@ -61,6 +61,9 @@ func extractArm64WithBarriers(code []byte, pc uint64, calls barrierCalls) []Poss
 			}
 		case bits&0xfc000000 == 0x94000000:
 			target := pc + uint64(signExtend(bits&0x3ffffff, 26)*4)
+			if target != 0 && (target == mem.equal || target == mem.move) {
+				s.memoryOperands(arm64ABI[:], target == mem.move)
+			}
 			if barrierEnd > pc && calls[target] {
 				s.regs = [32]trackedWord{}
 			} else {

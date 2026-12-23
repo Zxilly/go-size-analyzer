@@ -30,10 +30,10 @@ func ripAddress(mem x86asm.Mem, pc uint64, n int) (uint64, bool) {
 }
 
 func extractAmd64(code []byte, pc uint64) []PossibleStr {
-	return extractAmd64WithBarriers(code, pc, nil)
+	return extractAmd64WithCalls(code, pc, nil, memoryCalls{})
 }
 
-func extractAmd64WithBarriers(code []byte, pc uint64, calls barrierCalls) []PossibleStr {
+func extractAmd64WithCalls(code []byte, pc uint64, calls barrierCalls, mem memoryCalls) []PossibleStr {
 	s := newWordTracker()
 	var barrierEnd uint64
 	for len(code) > 0 {
@@ -56,7 +56,11 @@ func extractAmd64WithBarriers(code []byte, pc uint64, calls barrierCalls) []Poss
 		case x86asm.NOP, x86asm.CMP, x86asm.TEST:
 		case x86asm.CALL:
 			rel, ok := inst.Args[0].(x86asm.Rel)
-			if barrierEnd > pc && ok && calls[pc+uint64(inst.Len)+uint64(rel)] {
+			target := pc + uint64(inst.Len) + uint64(rel)
+			if ok && target != 0 && (target == mem.equal || target == mem.move) {
+				s.memoryOperands(amd64ABI[:], target == mem.move)
+			}
+			if barrierEnd > pc && ok && calls[target] {
 				s.regs = [32]trackedWord{}
 			} else {
 				s.reset()

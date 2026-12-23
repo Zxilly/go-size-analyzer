@@ -29,17 +29,26 @@ func (k *KnownInfo) Disasm() error {
 	}
 	if runtimePkg, ok := k.Deps.GetPackage("runtime"); ok {
 		var calls []uint64
+		var equal, move uint64
 		helpers := make(map[uint64]string)
 		for fn := range runtimePkg.Functions {
 			if strings.HasPrefix(fn.Name, "mapassign") || strings.HasPrefix(fn.Name, "panicBounds") || strings.HasPrefix(fn.Name, "panicIndex") {
 				helpers[fn.Addr] = fn.Name
+			}
+			if k.VersionFlag.Meq118 {
+				switch fn.Name {
+				case "memequal":
+					equal = fn.Addr
+				case "memmove":
+					move = fn.Addr
+				}
 			}
 			suffix := strings.TrimPrefix(fn.Name, "gcWriteBarrier")
 			if len(suffix) == 1 && suffix[0] >= '1' && suffix[0] <= '8' {
 				calls = append(calls, fn.Addr)
 			}
 		}
-		e.SetWriteBarrierCalls(calls)
+		e.SetNativeCalls(calls, equal, move)
 		e.SetRuntimeCalls(helpers, k.ResolveDataPointer)
 	}
 
@@ -60,6 +69,8 @@ func (k *KnownInfo) Disasm() error {
 				if ref.StringElements {
 					e.VisitArrayStrings(ref, func(addr, size uint64) { k.KnownAddr.InsertDisasm(addr, size, fn, source) })
 				}
+			} else if ref.Copy {
+				source = entity.AddrSourceStaticCopy
 			} else if ref.Read {
 				source = entity.AddrSourceStaticRead
 				k.RecordInterfaceLoad(ref.Addr, ref.Size, fn)

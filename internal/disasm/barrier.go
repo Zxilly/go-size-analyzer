@@ -12,15 +12,21 @@ type barrierCalls map[uint64]bool
 // SetWriteBarrierCalls receives addresses resolved from runtime's pclntab.
 // LoweredWB preserves program registers and writes only the GC buffer.
 func (e *Extractor) SetWriteBarrierCalls(addresses []uint64) {
+	e.SetNativeCalls(addresses, 0, 0)
+}
+
+// SetNativeCalls configures direct runtime calls before starting workers.
+func (e *Extractor) SetNativeCalls(addresses []uint64, equal, move uint64) {
+	mem := memoryCalls{equal: equal, move: move}
 	calls := make(barrierCalls, len(addresses))
 	for _, addr := range addresses {
 		calls[addr] = true
 	}
 	switch e.goarch {
 	case "amd64":
-		e.extractor = func(code []byte, pc uint64) []PossibleStr { return extractAmd64WithBarriers(code, pc, calls) }
+		e.extractor = func(code []byte, pc uint64) []PossibleStr { return extractAmd64WithCalls(code, pc, calls, mem) }
 	case "arm64":
-		e.extractor = func(code []byte, pc uint64) []PossibleStr { return extractArm64WithBarriers(code, pc, calls) }
+		e.extractor = func(code []byte, pc uint64) []PossibleStr { return extractArm64WithCalls(code, pc, calls, mem) }
 	default:
 	}
 }
