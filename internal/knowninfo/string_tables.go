@@ -318,13 +318,20 @@ func (c *stringTableCollector) follow(slot uint64) {
 
 // table publishes a table whose extent is proven, if its contents are valid.
 func (c *stringTableCollector) table(fn *entity.Function, table stringTableRange) {
+	if result := c.checkTable(table); result.ok {
+		c.add(stringTableUse{fn: fn, table: table, strings: result.strings, source: entity.AddrSourceStaticArray})
+	}
+}
+
+// checkTable caches the layout check independently of the element-size proof.
+func (c *stringTableCollector) checkTable(table stringTableRange) stringTableResult {
 	result, seen := c.tables[table]
 	if !seen {
 		// Invalid or empty tables otherwise bypass the output budget.
 		count := int(table.size / 16)
 		if count > stringTableMaxRefs-c.checked {
 			c.truncated++
-			return
+			return stringTableResult{}
 		}
 		c.checked += count
 		result.strings, result.ok = c.elements(table)
@@ -333,9 +340,7 @@ func (c *stringTableCollector) table(fn *entity.Function, table stringTableRange
 		}
 		c.tables[table] = result
 	}
-	if result.ok {
-		c.add(stringTableUse{fn: fn, table: table, strings: result.strings, source: entity.AddrSourceStaticArray})
-	}
+	return result
 }
 
 func (c *stringTableCollector) add(use stringTableUse) {

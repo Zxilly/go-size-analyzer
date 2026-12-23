@@ -137,14 +137,20 @@ func fieldSliceMatches(call disasm.FieldSliceCall, use disasm.FieldSliceUse) boo
 	return offset%use.Stride == 0 && offset/use.Stride < call.Count
 }
 
-// followFields resolves the headers that follow left without evidence.
+// followFields traces only candidates that passed the cheaper table validation.
 func (c *stringTableCollector) followFields(t *fieldSliceTracer) {
 	for start := 0; start < len(c.pending); {
 		fn := c.pending[start].fn
 		end := start
 		headers := make(map[uint64]bool)
 		for ; end < len(c.pending) && c.pending[end].fn == fn; end++ {
-			headers[c.pending[end].slot] = true
+			if h := c.pending[end]; c.checkTable(h.table).ok {
+				headers[h.slot] = true
+			}
+		}
+		if len(headers) == 0 {
+			start = end
+			continue
 		}
 		proven := t.trace(fn, headers)
 		for _, h := range c.pending[start:end] {
