@@ -2,21 +2,36 @@ package disasm
 
 import (
 	"encoding/binary"
-
-	"golang.org/x/arch/arm64/arm64asm"
+	mathbits "math/bits"
 )
 
 var arm64ABI = [...]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
 
 func signExtend(v uint32, bits uint) int64 { return int64(int32(v<<(32-bits)) >> (32 - bits)) }
-func armConstant(arg arm64asm.Arg) (uint64, bool) {
-	switch v := arg.(type) {
-	case arm64asm.Imm:
-		return uint64(v.Imm), true
-	case arm64asm.Imm64:
-		return v.Imm, true
+
+// armLogicalImmediate decodes the N:immr:imms field used by ORR and AND.
+// Direct decoding keeps the hot loop free of the global coverage writes
+// made by arm64asm.Decode. Each element is a rotated run of ones.
+func armLogicalImmediate(ins uint32) (uint64, bool) {
+	n, rotation, end := ins>>22&1, ins>>16&63, ins>>10&63
+	length := mathbits.Len32(n<<6 | (^end & 63))
+	if length < 2 || (ins>>31 == 0 && n != 0) {
+		return 0, false
 	}
-	return 0, false
+	width := uint32(1) << (length - 1)
+	ones := (end & (width - 1)) + 1
+	if ones == width {
+		return 0, false
+	}
+	value := (uint64(1) << ones) - 1
+	for w := width; w < 64; w *= 2 {
+		value |= value << w
+	}
+	value = mathbits.RotateLeft64(value, -int(rotation))
+	if ins>>31 == 0 {
+		value &= 0xffffffff
+	}
+	return value, true
 }
 
 func extractArm64(code []byte, pc uint64) []PossibleStr {
@@ -34,13 +49,6 @@ func extractArm64WithBarriers(code []byte, pc uint64, calls barrierCalls) []Poss
 		}
 		bits := binary.LittleEndian.Uint32(code)
 		rd, rn := int(bits&31), int((bits>>5)&31)
-		op, err := arm64asm.Decode(code[:4])
-		if err != nil {
-			s.reset()
-			code = code[4:]
-			pc += 4
-			continue
-		}
 		captureARM64Load(&s, bits)
 		switch {
 		case bits&0x7f000000 == 0x34000000: // CBZ skipping a bounded write-barrier block
@@ -64,7 +72,7 @@ func extractArm64WithBarriers(code []byte, pc uint64, calls barrierCalls) []Poss
 		case bits&0x9f000000 == 0x10000000: // ADR
 			offset := signExtend(((bits>>5)&0x7ffff)<<2|((bits>>29)&3), 21)
 			s.set(rd, trackedWord{kind: wordAddress, value: pc + uint64(offset)})
-		case bits&0xff000000 == 0x91000000: // ADD Xd, Xn, #imm
+		case bits&0xff800000 == 0x91000000: // ADD Xd, Xn, #imm
 			w := s.get(rn)
 			if w.kind == wordAddress || w.kind == wordConstant {
 				w.value += uint64((bits>>10)&0xfff) << (((bits >> 22) & 1) * 12)
@@ -72,6 +80,8 @@ func extractArm64WithBarriers(code []byte, pc uint64, calls barrierCalls) []Poss
 				w = trackedWord{}
 			}
 			s.set(rd, w)
+		case bits&0xffc00000 == 0x52c00000 || bits&0xffc00000 == 0x72c00000:
+			s.reset() // A 32-bit wide move cannot shift by 32 or 48.
 		case bits&0x7f800000 == 0x52800000: // MOVZ
 			s.set(rd, trackedWord{kind: wordConstant, value: uint64((bits>>5)&0xffff) << (((bits >> 21) & 3) * 16)})
 		case bits&0x7f800000 == 0x72800000: // MOVK
@@ -123,30 +133,19 @@ func extractArm64WithBarriers(code []byte, pc uint64, calls barrierCalls) []Poss
 			offset := signExtend((bits>>15)&127, 7) * 8
 			s.store(rn, offset, s.get(rd))
 			s.store(rn, offset+8, s.get(int((bits>>10)&31)))
-		case op.Op == arm64asm.MOV || op.Op == arm64asm.ORR:
-			if op.Op == arm64asm.ORR {
-				r, ok := op.Args[1].(arm64asm.Reg)
-				if !ok || (r != arm64asm.XZR && r != arm64asm.WZR) {
-					s.set(rd, trackedWord{})
-					break
-				}
-			}
+		case bits&0xffe0ffe0 == 0xaa0003e0: // MOV Xd, Xm (ORR Xd, XZR, Xm)
+			s.set(rd, s.get(int(bits>>16&31)))
+		case bits&0x7f800000 == 0x32000000: // ORR immediate, including MOV
 			w := trackedWord{}
-			for _, arg := range op.Args[1:] {
-				if n, ok := armConstant(arg); ok {
-					w = trackedWord{kind: wordConstant, value: n}
-					break
-				}
-			}
-			if w.kind == wordUnknown {
-				if r, ok := op.Args[1].(arm64asm.Reg); ok && r >= arm64asm.X0 && r < arm64asm.XZR {
-					w = s.get(int(r - arm64asm.X0))
-				}
+			if value, valid := armLogicalImmediate(bits); valid && rn == 31 {
+				w = trackedWord{kind: wordConstant, value: value}
 			}
 			s.set(rd, w)
-		case op.Op == arm64asm.NOP || op.Op == arm64asm.CMP || op.Op == arm64asm.TST:
-		case bits&0x7c000000 == 0x14000000 || bits&0xff000010 == 0x54000000 || bits&0x7e000000 == 0x34000000 || bits&0x7e000000 == 0x36000000 || bits&0xfe000000 == 0xd6000000:
-			s.reset()
+		case bits&0x7f200000 == 0x2a000000: // ORR shifted register
+			s.set(rd, trackedWord{})
+		case bits == 0xd503201f, // NOP
+			bits&0x7f80001f == 0x7100001f, bits&0x7f00001f == 0x6b00001f, // CMP
+			bits&0x7f80001f == 0x7200001f, bits&0x7f20001f == 0x6a00001f: // TST
 		default:
 			s.reset()
 		}

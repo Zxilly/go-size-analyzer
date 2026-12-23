@@ -1,10 +1,6 @@
 package disasm
 
-import (
-	"encoding/binary"
-
-	"golang.org/x/arch/arm64/arm64asm"
-)
+import "encoding/binary"
 
 // REGTMP in the Go assembler. The compiler always dispatches through it.
 const armJumpRegister = 27
@@ -32,14 +28,14 @@ func lowerArm64Jumps(code []byte, pc uint64) *jumpFlow {
 		if offset > 0 && isArm64Dispatch(previous, bits) {
 			flow.emit(jumpOp{kind: jumpDispatch, dst: int8(previous >> 5 & 31), src: int8(previous >> 16 & 31)})
 		} else {
-			lowerArm64Jump(flow, code[offset:offset+4], bits, pc+uint64(offset))
+			lowerArm64Jump(flow, bits, pc+uint64(offset))
 		}
 		previous = bits
 	}
 	return flow
 }
 
-func lowerArm64Jump(flow *jumpFlow, code []byte, bits uint32, pc uint64) {
+func lowerArm64Jump(flow *jumpFlow, bits uint32, pc uint64) {
 	rd, rn, rm := int8(bits&31), int8(bits>>5&31), int8(bits>>16&31)
 	width := uint8(32)
 	if bits>>31 != 0 {
@@ -101,10 +97,8 @@ func lowerArm64Jump(flow *jumpFlow, code []byte, bits uint32, pc uint64) {
 		}
 	case bits&0x7f800000 == 0x12000000: // AND Rd, Rn, #mask
 		op := jumpOp{kind: jumpWrite, dst: rd, width: width}
-		if inst, err := arm64asm.Decode(code); err == nil {
-			if mask, ok := armConstant(inst.Args[2]); ok {
-				op.kind, op.value = jumpBound, mask
-			}
+		if mask, ok := armLogicalImmediate(bits); ok {
+			op.kind, op.value = jumpBound, mask
 		}
 		flow.emit(op)
 	case bits&0x3b000000 == 0x39000000: // load or store, unsigned offset
@@ -177,7 +171,7 @@ func armSetsFlags(bits uint32) bool {
 	switch {
 	case bits&0x3f000000 == 0x31000000, bits&0x3f000000 == 0x2b000000: // ADDS, SUBS
 		return true
-	case bits&0x7f800000 == 0x72000000, bits&0x7f000000 == 0x6a000000: // ANDS, BICS
+	case bits&0x7f800000 == 0x72000000, bits&0x7f000000 == 0x6a000000: // flag-setting logical instructions
 		return true
 	case bits&0x3fe00000 == 0x3a000000, bits&0x3fe00000 == 0x3a400000: // ADCS, SBCS, CCMN, CCMP
 		return true
