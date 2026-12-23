@@ -40,6 +40,7 @@ type VersionFlag struct {
 }
 
 type KnownInfo struct {
+	runtime   runtimeInfo
 	Size      uint64
 	BuildInfo *gore.BuildInfo
 	Sects     *entity.Store
@@ -74,6 +75,7 @@ func (k *KnownInfo) LoadGoreInfo(f *gore.GoFile, isWasm bool) error {
 
 	slog.Info("Loading meta info...")
 	k.PClnTabAddr = f.GetPCLNTableAddr()
+	k.loadRuntimeData()
 	slog.Info("Loaded meta info")
 
 	return nil

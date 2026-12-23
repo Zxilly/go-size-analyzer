@@ -1,7 +1,6 @@
 package knowninfo
 
 import (
-	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -53,6 +52,43 @@ func (k *KnownInfo) BuildFileCoverage(reader io.ReaderAt, sections []*entity.Sec
 			}
 		}
 	}
+	// Both structure-only and package claims use the same physical mapping.
+	addMapped := func(start, size uint64, record entity.FileClaim) error {
+		end := start + size
+		if size == 0 || end < start {
+			return nil
+		}
+		candidates := mappings
+		if isWasm {
+			// Wasm segments are sorted, disjoint and often very sparse.
+			first, _ := slices.BinarySearchFunc(mappings, start, func(m entity.FileMapping, addr uint64) int {
+				if m.Addr+m.Size <= addr {
+					return -1
+				}
+				return 1
+			})
+			candidates = mappings[first:]
+		}
+		for _, m := range candidates {
+			if isWasm && m.Addr >= end {
+				break
+			}
+			lo, hi := max(start, m.Addr), min(end, m.Addr+m.Size)
+			if lo >= hi {
+				continue
+			}
+			record.Offset, record.Size = m.Offset+(lo-m.Addr), hi-lo
+			if err := ledger.Add(record); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, r := range k.runtime.recognized {
+		if err := addMapped(r.addr, r.size, entity.FileClaim{Class: 1, Source: r.source}); err != nil {
+			return nil, err
+		}
+	}
 	if err := addFileHeaders(ledger, reader, k.Size); err != nil {
 		return nil, err
 	}
@@ -71,33 +107,8 @@ func (k *KnownInfo) BuildFileCoverage(reader io.ReaderAt, sections []*entity.Sec
 	}
 	err := k.Deps.Trie.Walk(func(_ string, p *entity.Package) error {
 		for addr := range p.OwnAddressValues {
-			if addr.Size == 0 || addr.Addr+addr.Size < addr.Addr {
-				continue
-			}
-			candidates := mappings
-			if isWasm {
-				// WASM mappings are ordered and disjoint. Seek to the first
-				// intersecting segment instead of scanning every sparse segment
-				// for every function's metadata reference.
-				start, _ := slices.BinarySearchFunc(mappings, addr.Addr, func(m entity.FileMapping, address uint64) int {
-					if m.Addr+m.Size <= address {
-						return -1
-					}
-					return 1
-				})
-				end, _ := slices.BinarySearchFunc(mappings, addr.Addr+addr.Size, func(m entity.FileMapping, address uint64) int {
-					return cmp.Compare(m.Addr, address)
-				})
-				candidates = mappings[start:end]
-			}
-			for _, m := range candidates {
-				lo, hi := max(addr.Addr, m.Addr), min(addr.Addr+addr.Size, m.Addr+m.Size)
-				if lo >= hi {
-					continue
-				}
-				if err := ledger.Add(entity.FileClaim{FileRange: entity.FileRange{Offset: m.Offset + lo - m.Addr, Size: hi - lo}, Class: 2, Owner: p.Name, Source: addr.SourceType, Role: addr.Role, Boundary: addr.Boundary}); err != nil {
-					return err
-				}
+			if err := addMapped(addr.Addr, addr.Size, entity.FileClaim{Class: 2, Owner: p.Name, Source: addr.SourceType, Role: addr.Role, Boundary: addr.Boundary}); err != nil {
+				return err
 			}
 		}
 		if isWasm {
