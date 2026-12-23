@@ -15,6 +15,28 @@ func sliceReadBytes(t *testing.T, code string) []byte {
 	return b
 }
 
+func TestSliceReadHeaderFilter(t *testing.T) {
+	// On amd64 the length can be loaded first. Ignore a rejected pair
+	// without losing a later pair that names a different header.
+	first := sliceReadBytes(t, "488b0d01100000488b15f20f0000")
+	second := sliceReadBytes(t, "488b15eb1f0000488b0dec1f0000")
+	valid := func(addr uint64) bool { return addr == 0x3000 }
+	require.False(t, sliceReadCandidateX86(first, 0x1000, valid))
+	require.True(t, sliceReadCandidateX86(append(first, second...), 0x1000, valid))
+
+	// ADRP X0, 0x2000; LDR X1, [X0, #4088]; ADRP X0, 0x3000;
+	// LDR X2, [X0]. Both the code and the header cross a page.
+	pair := sliceReadBytes(t, "000000b001fc47f9000000b0020040f9")
+	cross := func(addr uint64) bool { return addr == 0x2ff8 }
+	require.True(t, sliceReadCandidateA64(pair, 0x1ff8, cross))
+	require.False(t, sliceReadCandidateA64(pair, 0x1ff8, valid))
+
+	// ADRP X0, 0x3000; LDP X1, X2, [X0, #-8].
+	ldp := sliceReadBytes(t, "000000b001887fa9")
+	require.True(t, sliceReadCandidateA64(ldp, 0x2000, cross))
+	require.False(t, sliceReadCandidateA64(ldp, 0x2000, valid))
+}
+
 func TestSliceReadIndexLoop(t *testing.T) {
 	// 0: MOVQ 0x2000(SB),DX; 7: MOVQ 0x2008(SB),CX; 14: XORL AX,AX;
 	// 16: JMP 26; 18: MOVL (DX)(AX*4),BX; 21: ADDL BX,SI; 23: INCQ AX;

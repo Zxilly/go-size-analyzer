@@ -52,7 +52,8 @@ type Extractor struct {
 	validators     []validator   // validators for possible strings
 	extractor      extractorFunc // disassembler function for goarch
 	dataCheck      func(addr, size uint64) bool
-	sliceCheck     func(header, addr, size uint64) bool
+	sliceHeader    func(header uint64) bool
+	sliceBacking   func(addr, size uint64) bool
 	runtimeCalls   map[uint64]string
 	resolvePointer func(raw, slot uint64) uint64
 }
@@ -161,15 +162,18 @@ func (e *Extractor) Extract(start, end uint64) []PossibleStr {
 			refs = append(refs, a)
 		}
 	}
-	if e.sliceCheck != nil {
+	if e.sliceHeader != nil && e.sliceBacking != nil {
 	nextHeader:
-		for _, candidate := range SliceReadReferences(code, start, e.goarch, e.runtimeCalls) {
+		for _, candidate := range sliceReadReferences(code, start, e.goarch, e.runtimeCalls, e.sliceHeader) {
 			for _, a := range arrays {
 				if a.Header && a.Addr == candidate.Addr {
 					continue nextHeader
 				}
 			}
-			if a, ok := e.resolveSlice(candidate); ok && e.sliceCheck(candidate.Addr, a.Addr, a.Size) {
+			if !e.sliceHeader(candidate.Addr) {
+				continue
+			}
+			if a, ok := e.resolveSlice(candidate); ok && e.sliceBacking(a.Addr, a.Size) {
 				refs = append(refs, a)
 			}
 		}

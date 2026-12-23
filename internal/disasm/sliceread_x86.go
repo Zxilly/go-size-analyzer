@@ -2,7 +2,7 @@ package disasm
 
 // sliceReadCandidateX86 looks for operands naming two adjacent static words.
 // Bytes inside other instructions may match; the decoder settles it.
-func sliceReadCandidateX86(code []byte, pc uint64) bool {
+func sliceReadCandidateX86(code []byte, pc uint64, header func(uint64) bool) bool {
 	var found [64]uint64
 	n := 0
 	for i := 2; i+5 <= len(code); i++ {
@@ -12,7 +12,7 @@ func sliceReadCandidateX86(code []byte, pc uint64) bool {
 		}
 		addr := pc + uint64(i+5) + uint64(int32(arrayLE.Uint32(code[i+1:])))
 		for _, old := range found[:n] {
-			if old == addr+8 || addr == old+8 {
+			if (old == addr+8 || addr == old+8) && (header == nil || header(min(old, addr))) {
 				return true
 			}
 		}
