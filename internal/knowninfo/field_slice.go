@@ -31,14 +31,28 @@ type fieldSliceTracer struct {
 
 	entries      map[uint64]*entity.Function
 	uses         map[uint64][]disasm.FieldSliceUse
-	runtimeCalls map[uint64]string
+	runtimeCalls disasm.FieldRuntime
 }
 
 func (k *KnownInfo) newFieldSliceTracer(arch string) *fieldSliceTracer {
-	runtimeCalls := make(map[uint64]string)
+	runtimeCalls := disasm.FieldRuntime{Entries: make(map[uint64]string)}
 	if pkg, ok := k.Deps.GetPackage("runtime"); ok {
 		for fn := range pkg.Functions {
-			runtimeCalls[fn.Addr] = fn.Name
+			runtimeCalls.Entries[fn.Addr] = fn.Name
+			if fn.Name != "duffzero" && fn.Name != "duffcopy" {
+				continue
+			}
+			for region := range fn.CodeRegions {
+				if region.Addr != fn.Addr || region.Size > disasm.FieldCodeLimit || !k.Sects.IsText(region.Addr, region.Size) {
+					continue
+				}
+				if fn.Name == "duffzero" {
+					runtimeCalls.DuffZero = region
+				} else {
+					runtimeCalls.DuffCopy = region
+				}
+				break
+			}
 		}
 	}
 	return &fieldSliceTracer{

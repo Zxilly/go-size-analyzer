@@ -41,6 +41,7 @@ const (
 	fopBranch               // goes to value if cond, else continues
 	fopJump                 // goes to value
 	fopCall                 // calls value; zero for an indirect call
+	fopDuff                 // DUFFZERO or DUFFCOPY
 	fopStop                 // never continues
 )
 
@@ -150,13 +151,14 @@ type fieldRead struct {
 }
 
 type fieldFlow struct {
-	runtimeCalls map[uint64]string
+	runtimeCalls FieldRuntime
 	ops          []fieldOp
 	blocks       []fieldBlock
 	symbols      []fieldSymbol
 	index        map[fieldSymbol]uint32
 	params       []uint8
 	helpers      []uint8 // pointer arguments of DUFFZERO and DUFFCOPY
+	duffWrites   uint32  // general registers that DUFFZERO and DUFFCOPY change
 	sp, bp       uint8
 	outBase      uint64 // first stack argument, relative to the stack pointer
 	escaped      int64  // lowest stack address stored to memory
@@ -169,7 +171,7 @@ type fieldFlow struct {
 	reads     []fieldRead
 }
 
-func newFieldFlow(code []byte, pc uint64, arch string, runtimeCalls map[uint64]string) *fieldFlow {
+func newFieldFlow(code []byte, pc uint64, arch string, runtimeCalls FieldRuntime) *fieldFlow {
 	if len(code) == 0 || len(code) > FieldCodeLimit || pc+uint64(len(code)) < pc {
 		return nil
 	}
@@ -181,6 +183,7 @@ func newFieldFlow(code []byte, pc uint64, arch string, runtimeCalls map[uint64]s
 			f.params = append(f.params, uint8(r))
 		}
 		f.sp, f.bp, f.helpers = 4, 5, []uint8{7}
+		f.duffWrites = 1<<6 | 1<<7
 		ok = f.decodeX86(code, pc)
 	case "arm64":
 		for r := range uint8(16) {
@@ -188,12 +191,19 @@ func newFieldFlow(code []byte, pc uint64, arch string, runtimeCalls map[uint64]s
 		}
 		// The word at the stack pointer holds the return address.
 		f.sp, f.bp, f.outBase, f.helpers = 31, 29, 8, []uint8{20, 21}
+		f.duffWrites = 1<<16 | 1<<17 | 1<<20 | 1<<21 | 1<<26 | 1<<27 | 1<<30
 		ok = f.decodeA64(code, pc)
 	default:
 	}
 	for i := range f.ops {
-		if op := &f.ops[i]; op.kind == fopCall && descriptorNoReturn(runtimeCalls[op.value]) {
+		op := &f.ops[i]
+		if op.kind != fopCall || op.value == 0 {
+			continue
+		}
+		if descriptorNoReturn(runtimeCalls.Entries[op.value]) {
 			op.kind = fopStop
+		} else if runtimeCalls.duff(op.value) {
+			op.kind = fopDuff
 		}
 	}
 	if !ok || !f.link(uint64(len(code)), pc) {
@@ -463,7 +473,7 @@ func (f *fieldFlow) step(s *fieldState, op *fieldOp, b int) {
 		if op.index != fieldNone {
 			s.right = s.get(op.index)
 		}
-	case fopCall:
+	case fopCall, fopDuff:
 		f.call(s, op)
 	default:
 	}
@@ -555,7 +565,7 @@ func (f *fieldFlow) store(s *fieldState, op *fieldOp) {
 }
 
 func (f *fieldFlow) call(s *fieldState, op *fieldOp) {
-	if f.recording && f.wanted != nil && op.value != 0 {
+	if f.recording && f.wanted != nil && op.kind == fopCall && op.value != 0 {
 		f.recordCall(s, op.value)
 	}
 	from := f.escaped
@@ -572,7 +582,7 @@ func (f *fieldFlow) call(s *fieldState, op *fieldOp) {
 	// runtime.mapassign_faststr takes (*MapType, *Map, string). After
 	// those four words the compiler may leave a pointer to a local copy
 	// of the enclosing struct in the next register.
-	if f.runtimeCalls[op.value] == "mapassign_faststr" {
+	if f.runtimeCalls.Entries[op.value] == "mapassign_faststr" {
 		params = params[:4]
 	}
 	for _, r := range params {
@@ -589,6 +599,16 @@ func (f *fieldFlow) call(s *fieldState, op *fieldOp) {
 		if static || off+8 > from {
 			delete(s.slots, off)
 		}
+	}
+	if op.kind == fopDuff {
+		// The compiler keeps live arguments in other general registers.
+		clear(s.regs[fieldVector:])
+		for r := range uint8(fieldVector) {
+			if f.duffWrites&(1<<r) != 0 {
+				s.regs[r] = fieldValue{}
+			}
+		}
+		return
 	}
 	sp := s.regs[f.sp]
 	s.regs = [fieldRegs]fieldValue{}

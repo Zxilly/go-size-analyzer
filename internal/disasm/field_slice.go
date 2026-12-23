@@ -1,6 +1,22 @@
 package disasm
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/Zxilly/go-size-analyzer/internal/entity"
+)
+
+// FieldRuntime identifies runtime call targets. DUFFZERO and DUFFCOPY
+// enter at offsets inside their functions, which vary by build and target.
+type FieldRuntime struct {
+	Entries            map[uint64]string
+	DuffZero, DuffCopy entity.AddrPos
+}
+
+func (rt *FieldRuntime) duff(pc uint64) bool {
+	return (pc >= rt.DuffZero.Addr && pc-rt.DuffZero.Addr < rt.DuffZero.Size) ||
+		(pc >= rt.DuffCopy.Addr && pc-rt.DuffCopy.Addr < rt.DuffCopy.Size)
+}
 
 const stringBytes = 16
 
@@ -23,13 +39,13 @@ type FieldSliceCall struct {
 
 // FieldSliceCalls finds static slice headers that a function copies into a
 // struct or array on its stack before it passes the address of that object to
-// a direct call. wanted limits the static headers followed. runtimeCalls maps
+// a direct call. wanted limits the static headers followed. runtimeCalls.Entries maps
 // runtime entry points to function names without the package prefix.
 //
 // A header only counts while the function has made no other call since the
 // copy. Stack slots are shared between variables whose lifetimes do not
 // overlap, and a callee can initialize the next variable in a slot unseen.
-func FieldSliceCalls(code []byte, pc uint64, arch string, runtimeCalls map[uint64]string, wanted func(uint64) bool) []FieldSliceCall {
+func FieldSliceCalls(code []byte, pc uint64, arch string, runtimeCalls FieldRuntime, wanted func(uint64) bool) []FieldSliceCall {
 	f := newFieldFlow(code, pc, arch, runtimeCalls)
 	if f == nil {
 		return nil
@@ -53,7 +69,7 @@ func FieldSliceCalls(code []byte, pc uint64, arch string, runtimeCalls map[uint6
 // so it holds even if the program stores another slice there.
 //
 // The caller must only use this for functions with the register ABI.
-func FieldSliceUses(code []byte, pc uint64, arch string, runtimeCalls map[uint64]string) []FieldSliceUse {
+func FieldSliceUses(code []byte, pc uint64, arch string, runtimeCalls FieldRuntime) []FieldSliceUse {
 	f := newFieldFlow(code, pc, arch, runtimeCalls)
 	if f == nil || !f.run() || f.outgoing {
 		return nil
