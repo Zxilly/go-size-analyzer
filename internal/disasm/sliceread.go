@@ -93,7 +93,8 @@ type sliceReader struct {
 	steps  map[int][]*sliceReadStep
 	budget int
 	walk   int
-	rank   int // of the block being visited
+	rank   int           // of the block being visited
+	free   []*sliceState // storage of visited blocks, for reuse
 }
 
 // split forms basic blocks. link already checked that branch targets are
@@ -211,6 +212,7 @@ func (r *sliceReader) run() bool {
 			continue
 		}
 		t.sliceState, r.rank = *b.in, b.rank
+		r.free = append(r.free, b.in)
 		b.in = nil
 		loop := slices.ContainsFunc(b.preds, func(p int) bool { return r.blocks[p].rank >= b.rank })
 		if loop {
@@ -308,5 +310,19 @@ func (r *sliceReader) enter(n int, s sliceState) {
 		b.in.meet(&s)
 		return
 	}
-	b.in = &s
+	// Copy only here: taking the address of s would allocate for every edge.
+	in := r.state()
+	*in = s
+	b.in = in
+}
+
+// state returns storage for the state of a block. The contents are stale.
+func (r *sliceReader) state() *sliceState {
+	n := len(r.free)
+	if n == 0 {
+		return new(sliceState)
+	}
+	in := r.free[n-1]
+	r.free = r.free[:n-1]
+	return in
 }
