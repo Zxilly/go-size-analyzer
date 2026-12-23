@@ -56,9 +56,9 @@ func x86BarrierBlock(code []byte, pc uint64, calls barrierCalls) bool {
 		return false
 	}
 	found := false
+	var inst x86asm.Inst
 	for len(code) > 0 {
-		inst, err := x86asm.Decode(code, 64)
-		if err != nil || inst.Len == 0 {
+		if !decodeX86(&inst, code) {
 			return false
 		}
 		switch inst.Op {

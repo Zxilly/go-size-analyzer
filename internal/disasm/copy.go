@@ -83,13 +83,13 @@ func copyX86(code []byte, pc uint64) []PossibleStr {
 	// its first instruction. Undecodable bytes make later boundaries unknown.
 	var refs []PossibleStr
 	offset := 0
+	var inst x86asm.Inst
 	for _, c := range found {
 		if c.start > maxCopyDecode {
 			break
 		}
 		for offset < c.start {
-			inst, err := x86asm.Decode(code[offset:], 64)
-			if err != nil || inst.Len == 0 || inst.Op == 0 {
+			if !decodeX86(&inst, code[offset:]) {
 				return refs
 			}
 			offset += inst.Len

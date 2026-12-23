@@ -58,8 +58,8 @@ func boundsRegX86(arg x86asm.Arg) uint8 {
 }
 
 func boundsDecodeX86(code []byte, pc uint64) (boundsInst, int) {
-	inst, err := x86asm.Decode(code, 64)
-	if err != nil || inst.Len == 0 || inst.Op == 0 {
+	var inst x86asm.Inst
+	if !decodeX86(&inst, code) {
 		return boundsInst{}, 0
 	}
 	for _, p := range inst.Prefix {

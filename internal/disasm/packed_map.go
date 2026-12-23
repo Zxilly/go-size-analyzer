@@ -80,8 +80,8 @@ func packedMap(ops []arrayOp, start int, code []byte, pc uint64, arch string, ca
 
 func packedX86(code []byte, pc uint64, restore, inc, dst, skip, load, store arrayOp, idx uint8) bool {
 	decode := func(op arrayOp) x86asm.Inst {
-		i, err := x86asm.Decode(code[op.pc-pc:], 64)
-		if err != nil {
+		var i x86asm.Inst
+		if !decodeX86(&i, code[op.pc-pc:]) {
 			return x86asm.Inst{}
 		}
 		return i
@@ -133,8 +133,8 @@ func packedBodyOp(code []byte, arch string, saved uint64, afterCall bool) bool {
 			return afterCall && v&0xffffffe0 == 0xb9000000 // STR W, [R0]
 		}
 	}
-	i, err := x86asm.Decode(code, 64)
-	if err != nil {
+	var i x86asm.Inst
+	if !decodeX86(&i, code) {
 		return false
 	}
 	switch i.Op {

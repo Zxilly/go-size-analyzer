@@ -101,19 +101,19 @@ func dictionaryTruths(t *testing.T, path string) map[uint64][]dictionaryTruth {
 	return truths
 }
 
-func loadNativeInfo(t testing.TB, path string, symbols bool) *KnownInfo {
-	t.Helper()
+func loadNativeInfo(tb testing.TB, path string, symbols bool) *KnownInfo {
+	tb.Helper()
 	f, err := utils.OpenBinary(path)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, f.Close()) })
+	require.NoError(tb, err)
+	tb.Cleanup(func() { require.NoError(tb, f.Close()) })
 	file, err := gore.OpenReader(f)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	k := &KnownInfo{Size: uint64(f.Len()), BuildInfo: file.BuildInfo, Gore: file, Wrapper: wrapper.NewWrapper(file.GetParsedFile())}
-	require.NoError(t, k.LoadSectionMap())
+	require.NoError(tb, k.LoadSectionMap())
 	k.KnownAddr = entity.NewKnownAddr(k.Sects)
-	require.NoError(t, k.LoadGoreInfo(file, false))
+	require.NoError(tb, k.LoadGoreInfo(file, false))
 	if symbols {
-		require.NoError(t, k.AnalyzeSymbol(true))
+		require.NoError(tb, k.AnalyzeSymbol(true))
 	}
 	k.KnownAddr.BuildSymbolCoverage()
 	return k

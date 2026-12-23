@@ -49,9 +49,9 @@ func arrayCandidateX86(code []byte, pc uint64, calls map[uint64]string) bool {
 }
 
 func arrayDecodeX86(ops []arrayOp, code []byte, pc uint64) []arrayOp {
+	var inst x86asm.Inst
 	for len(code) > 0 {
-		inst, err := x86asm.Decode(code, 64)
-		if err != nil || inst.Len == 0 || inst.Op == 0 {
+		if !decodeX86(&inst, code) {
 			break
 		}
 		op := arrayOp{pc: pc}

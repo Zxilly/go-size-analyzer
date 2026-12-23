@@ -53,8 +53,8 @@ func x86StackSlot(arg x86asm.Arg) (int64, bool) {
 func lowerAmd64Jumps(code []byte, pc uint64) *jumpFlow {
 	flow := newJumpFlow(code, pc)
 	for offset := 0; offset < len(code); {
-		inst, err := x86asm.Decode(code[offset:], 64)
-		if err != nil || inst.Len == 0 || inst.Op == 0 {
+		var inst x86asm.Inst
+		if !decodeX86(&inst, code[offset:]) {
 			flow.emit(jumpOp{kind: jumpBarrier})
 			offset++
 			continue

@@ -36,21 +36,21 @@ func extractAmd64(code []byte, pc uint64) []PossibleStr {
 func extractAmd64WithCalls(code []byte, pc uint64, calls barrierCalls, mem nativeCalls) []PossibleStr {
 	s := newWordTracker()
 	var barrierEnd uint64
+	var inst x86asm.Inst
 	for len(code) > 0 {
 		s.clock++
 		if pc == barrierEnd {
 			s.endBarrier(11)
 			barrierEnd = 0
 		}
-		inst, err := x86asm.Decode(code, 64)
-		if err != nil || inst.Len == 0 || inst.Op == 0 {
+		if !decodeX86(&inst, code) {
 			s.reset()
 			code = code[1:]
 			pc++
 			continue
 		}
 		dst := x86Register(inst.Args[0])
-		captureX86Load(&s, inst, pc)
+		captureX86Load(&s, &inst, pc)
 		w := trackedWord{}
 		switch inst.Op {
 		case x86asm.NOP, x86asm.CMP, x86asm.TEST:
@@ -145,7 +145,7 @@ func extractAmd64WithCalls(code []byte, pc uint64, calls barrierCalls, mem nativ
 
 // A fixed-width load proves access to exactly MemBytes at this address.
 // Unknown indices, segment bases and address-only LEA are not data reads.
-func captureX86Load(s *wordTracker, inst x86asm.Inst, pc uint64) {
+func captureX86Load(s *wordTracker, inst *x86asm.Inst, pc uint64) {
 	switch inst.Op {
 	case x86asm.MOV, x86asm.MOVZX, x86asm.MOVSX, x86asm.MOVSXD,
 		x86asm.MOVSS, x86asm.MOVSD_XMM, x86asm.MOVUPS, x86asm.MOVUPD,
