@@ -125,6 +125,7 @@ func (e *Extractor) Extract(start, end uint64) []PossibleStr {
 	if lookup, ok := ScalarLookup(code, start, e.goarch); ok {
 		refs = append(refs, lookup)
 	}
+	refs = append(refs, CopyReferences(code, start, e.goarch)...)
 	refs = append(refs, DescriptorReferences(code, start, e.goarch, e.runtimeCalls)...)
 	for _, a := range ArrayReferences(code, start, e.goarch, e.runtimeCalls) {
 		if a.Header {
