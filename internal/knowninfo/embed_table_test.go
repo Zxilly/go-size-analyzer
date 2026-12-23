@@ -63,7 +63,8 @@ func newEmbedImage(t *testing.T, word uint64, order binary.ByteOrder, scheme emb
 	m.put(m.table, m.table+3*word)
 	m.put(m.table+word, uint64(len(files)/2))
 	m.put(m.table+2*word, uint64(len(files)/2))
-	for i := 0; i < len(files); i += 2 {
+	require.Zero(t, len(files)%2)
+	for i := 0; i+1 < len(files); i += 2 {
 		slot := m.table + 3*word + uint64(i/2)*stride
 		m.slots = append(m.slots, slot)
 		name, content := files[i], files[i+1]

@@ -96,7 +96,10 @@ func TestCompilerJumpTables(t *testing.T) {
 		for _, mode := range []string{"exe", "pie"} {
 			t.Run(arch+"/"+mode, func(t *testing.T) {
 				path := filepath.Join(dir, arch+mode)
-				cmd := exec.CommandContext(t.Context(), "go", "build", "-buildmode="+mode, "-o", path, source)
+				cmd := exec.CommandContext(t.Context(), "go", "build", "-buildmode=exe", "-o", path, source)
+				if mode == "pie" {
+					cmd = exec.CommandContext(t.Context(), "go", "build", "-buildmode=pie", "-o", path, source)
+				}
 				cmd.Dir = dir
 				cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+arch, "CGO_ENABLED=0")
 				out, err := cmd.CombinedOutput()

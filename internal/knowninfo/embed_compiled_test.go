@@ -92,15 +92,13 @@ func main() { println(read("top.txt"), read("static/over")) }
 		{"wasi", "wasip1", "wasm", false, true, entity.AddrRoleReference},
 	} {
 		t.Run(target.name, func(t *testing.T) {
-			bin := filepath.Join(t.TempDir(), "binary")
-			args := []string{"build", "-p=4", "-o", bin}
+			bin := filepath.Join(dir, "binary")
+			cmd := exec.CommandContext(t.Context(), "go", "build", "-p=4", "-o", "binary", ".")
 			if target.pie {
-				args = append(args, "-buildmode=pie")
+				cmd = exec.CommandContext(t.Context(), "go", "build", "-p=4", "-o", "binary", "-buildmode=pie", "-ldflags=-s -w", ".")
+			} else if target.strip {
+				cmd = exec.CommandContext(t.Context(), "go", "build", "-p=4", "-o", "binary", "-ldflags=-s -w", ".")
 			}
-			if target.strip {
-				args = append(args, "-ldflags=-s -w")
-			}
-			cmd := exec.CommandContext(t.Context(), "go", append(args, ".")...)
 			cmd.Dir = dir
 			cmd.Env = append(os.Environ(), "GOOS="+target.goos, "GOARCH="+target.goarch, "CGO_ENABLED=0", "GOWORK=off", "GOFLAGS=")
 			output, err := cmd.CombinedOutput()

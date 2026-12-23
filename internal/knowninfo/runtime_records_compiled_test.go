@@ -43,12 +43,15 @@ func main() {
 }
 `
 
-func buildRuntimeRecordsBinary(t *testing.T, goos, goarch, ldflags string) string {
+func buildRuntimeRecordsBinary(t *testing.T, goos, goarch string, strip bool) string {
 	t.Helper()
 	dir := t.TempDir()
 	src, bin := filepath.Join(dir, "main.go"), filepath.Join(dir, "binary")
 	require.NoError(t, os.WriteFile(src, []byte(runtimeRecordsSource), 0o600))
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-ldflags="+ldflags, "-o", bin, src)
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", "binary", "main.go")
+	if strip {
+		cmd = exec.CommandContext(t.Context(), "go", "build", "-ldflags=-s -w", "-o", "binary", "main.go")
+	}
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
 	out, err := cmd.CombinedOutput()
@@ -57,7 +60,7 @@ func buildRuntimeRecordsBinary(t *testing.T, goos, goarch, ldflags string) strin
 }
 
 // loadRuntimeRecords runs the type analysis and the runtime record analysis.
-func loadRuntimeRecords(t testing.TB, path string) (*KnownInfo, *utils.BinaryFile) {
+func loadRuntimeRecords(t *testing.T, path string) (*KnownInfo, *utils.BinaryFile) {
 	t.Helper()
 	f, err := utils.OpenBinary(path)
 	require.NoError(t, err)
@@ -93,7 +96,7 @@ func runtimeClaims(k *KnownInfo, source string) map[uint64][]entity.AddrValue {
 }
 
 func TestRuntimeRecordsMatchLinkerSymbols(t *testing.T) {
-	bin := buildRuntimeRecordsBinary(t, "linux", "amd64", "")
+	bin := buildRuntimeRecordsBinary(t, "linux", "amd64", false)
 	k, f := loadRuntimeRecords(t, bin)
 
 	ef, err := elf.Open(bin)
@@ -151,7 +154,7 @@ func TestRuntimeRecordsMatchLinkerSymbols(t *testing.T) {
 func TestRuntimeRecordsAcrossFormats(t *testing.T) {
 	for _, target := range [][2]string{{"linux", "386"}, {"linux", "mips"}, {"windows", "amd64"}, {"darwin", "arm64"}, {"js", "wasm"}} {
 		t.Run(target[0]+"-"+target[1], func(t *testing.T) {
-			k, _ := loadRuntimeRecords(t, buildRuntimeRecordsBinary(t, target[0], target[1], "-s -w"))
+			k, _ := loadRuntimeRecords(t, buildRuntimeRecordsBinary(t, target[0], target[1], true))
 			for _, claims := range runtimeClaims(k, addrSourceInitTask) {
 				require.Len(t, claims, 1)
 			}
