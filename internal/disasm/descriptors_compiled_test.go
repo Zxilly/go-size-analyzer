@@ -136,12 +136,21 @@ func TestCompilerDescriptors(t *testing.T) {
 	source := filepath.Join(dir, "main.go")
 	require.NoError(t, os.WriteFile(source, []byte(descriptorProgram), 0o600))
 	for _, target := range []struct{ goos, arch, mode string }{
-		{"linux", "amd64", "exe"}, {"linux", "arm64", "exe"}, {"linux", "amd64", "pie"}, {"linux", "arm64", "pie"},
-		{"windows", "amd64", "exe"}, {"windows", "arm64", "exe"}, {"darwin", "amd64", "exe"}, {"darwin", "arm64", "exe"},
+		{"linux", "amd64", "exe"},
+		{"linux", "arm64", "exe"},
+		{"linux", "amd64", "pie"},
+		{"linux", "arm64", "pie"},
+		{"windows", "amd64", "exe"},
+		{"windows", "arm64", "exe"},
+		{"darwin", "amd64", "exe"},
+		{"darwin", "arm64", "exe"},
 	} {
 		t.Run(target.goos+"-"+target.arch+"-"+target.mode, func(t *testing.T) {
-			path := filepath.Join(dir, target.goos+target.arch+target.mode)
-			cmd := exec.CommandContext(t.Context(), "go", "build", "-buildmode="+target.mode, "-o", path, source)
+			path := filepath.Join(t.TempDir(), "binary")
+			cmd := exec.CommandContext(t.Context(), "go", "build", "-buildmode=exe", "-o", path, source)
+			if target.mode == "pie" {
+				cmd = exec.CommandContext(t.Context(), "go", "build", "-buildmode=pie", "-o", path, source)
+			}
 			cmd.Dir = dir
 			cmd.Env = append(os.Environ(), "GOOS="+target.goos, "GOARCH="+target.arch, "CGO_ENABLED=0")
 			out, err := cmd.CombinedOutput()

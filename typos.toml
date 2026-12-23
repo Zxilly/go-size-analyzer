@@ -10,3 +10,9 @@ extend-exclude = [
 [default.extend-words]
 typ = "typ"
 rela = "rela"
+
+[default.extend-identifiers]
+# x86 SETP and MOV EDX, imm32 encodings in the copy-loop fixtures.
+SETP = "SETP"
+ba04000000 = "ba04000000"
+ba00000000 = "ba00000000"

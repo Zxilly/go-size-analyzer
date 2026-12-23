@@ -84,9 +84,11 @@ func (c descA64) addr(rd uint32, a uint64) descA64 {
 	page := uint32((a>>12 - (descPC+uint64(len(c))*4)>>12) & 0x1fffff)
 	return c.add(0x90000000|(page&3)<<29|page>>2<<5|rd, 0x91000000|uint32(a&0xfff)<<10|rd<<5|rd)
 }
+
 func (c descA64) call(a uint64) descA64 {
 	return c.add(0x94000000 | uint32((a-descPC-uint64(len(c))*4)/4)&0x3ffffff)
 }
+
 func (c descA64) refs(h string) []PossibleStr {
 	var code []byte
 	for _, w := range c {
@@ -157,10 +159,11 @@ func TestDescriptorBounds(t *testing.T) {
 	require.True(t, f.link(uint64(len(long)), descPC, calls, "amd64"))
 	require.LessOrEqual(t, len(DescriptorReferences(long, descPC, "amd64", calls)), 1)
 
-	r := rand.New(rand.NewSource(1))
+	r := rand.New(rand.NewSource(1)) //nolint:gosec // Fixed noise makes decoder failures reproducible.
 	noise := make([]byte, 4096)
 	for range 200 {
-		r.Read(noise)
+		_, err := r.Read(noise)
+		require.NoError(t, err)
 		copy(noise[2048:], full)
 		DescriptorReferences(noise, descPC, "amd64", calls)
 		binary.LittleEndian.PutUint32(noise[2048:], 0x94000000|uint32(descHelper-descPC-2048)/4)

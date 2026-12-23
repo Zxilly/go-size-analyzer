@@ -92,8 +92,11 @@ func TestCompilerGeneratedCopies(t *testing.T) {
 					t.Skip("one object format is enough in short mode")
 				}
 				t.Parallel()
-				path := filepath.Join(dir, name)
-				cmd := exec.CommandContext(t.Context(), "go", "build", "-buildmode="+target[1], "-o", path, source)
+				path := filepath.Join(t.TempDir(), "binary")
+				cmd := exec.CommandContext(t.Context(), "go", "build", "-buildmode=exe", "-o", path, source)
+				if target[1] == "pie" {
+					cmd = exec.CommandContext(t.Context(), "go", "build", "-buildmode=pie", "-o", path, source)
+				}
 				cmd.Dir = dir
 				cmd.Env = append(os.Environ(), "GOOS="+target[0], "GOARCH="+arch, "CGO_ENABLED=0", "GOWORK=off")
 				out, err := cmd.CombinedOutput()

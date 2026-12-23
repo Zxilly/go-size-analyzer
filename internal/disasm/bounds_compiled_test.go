@@ -148,8 +148,11 @@ func TestCompilerFixedArrays(t *testing.T) {
 	for _, target := range []struct{ goos, mode string }{{"linux", "exe"}, {"linux", "pie"}, {"windows", "pie"}, {"darwin", "pie"}} {
 		for _, arch := range []string{"amd64", "arm64"} {
 			t.Run(target.goos+"-"+target.mode+"-"+arch, func(t *testing.T) {
-				path := filepath.Join(dir, target.goos+target.mode+arch)
-				build := exec.CommandContext(t.Context(), "go", "build", "-buildmode="+target.mode, "-o", path, source)
+				path := filepath.Join(t.TempDir(), "binary")
+				build := exec.CommandContext(t.Context(), "go", "build", "-buildmode=exe", "-o", path, source)
+				if target.mode == "pie" {
+					build = exec.CommandContext(t.Context(), "go", "build", "-buildmode=pie", "-o", path, source)
+				}
 				build.Dir = dir
 				build.Env = append(os.Environ(), "GOOS="+target.goos, "GOARCH="+arch, "CGO_ENABLED=0")
 				out, err := build.CombinedOutput()

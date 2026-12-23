@@ -45,10 +45,12 @@ func TestCopyReferencesAmd64(t *testing.T) {
 		{"tail load without store", copyLoopHex + "440f1031 440f1131", []PossibleStr{{Addr: 0x1107, Size: 256, Copy: true}}},
 		{"tail with a gap", copyLoopHex + "440f107110 440f117010", []PossibleStr{{Addr: 0x1107, Size: 256, Copy: true}}},
 		// R12 needs a SIB byte, R13 a displacement, and R8 a longer MOVL and DECL.
-		{"extended registers", "4c8d2500010000 41b805000000" +
-			"450f103424 450f117500 450f10742410 450f117510 450f10742420 450f117520 450f10742430 450f117530" +
-			"4983c440 4983c540 41ffc8 75c8 450f107424f9 450f1175f9",
-			[]PossibleStr{{Addr: 0x1107, Size: 329, Copy: true}}},
+		{
+			"extended registers", "4c8d2500010000 41b805000000" +
+				"450f103424 450f117500 450f10742410 450f117510 450f10742420 450f117520 450f10742430 450f117530" +
+				"4983c440 4983c540 41ffc8 75c8 450f107424f9 450f1175f9",
+			[]PossibleStr{{Addr: 0x1107, Size: 329, Copy: true}},
+		},
 		{"both", copyLoopHex + copyRepHex, []PossibleStr{{Addr: 0x1107, Size: 256, Copy: true}, {Addr: 0x1145, Size: 1600, Copy: true}}},
 
 		{"inside immediate", "b8" + copyRepHex, nil},

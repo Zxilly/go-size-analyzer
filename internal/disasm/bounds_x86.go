@@ -117,7 +117,8 @@ func boundsLowerX86(inst *x86asm.Inst, next uint64) boundsInst {
 	switch inst.Op {
 	case x86asm.JMP, x86asm.CALL, x86asm.RET, x86asm.UD2, x86asm.INT:
 		in.kind = boundsEnd
-	case x86asm.CMP, x86asm.TEST, x86asm.PUSH:
+	case x86asm.CMP, x86asm.TEST, x86asm.PUSH,
+		x86asm.MOVUPS, x86asm.MOVAPS, x86asm.MOVUPD, x86asm.MOVAPD, x86asm.MOVDQU, x86asm.MOVDQA, x86asm.MOVSS, x86asm.MOVSD_XMM:
 	case x86asm.MOV:
 		in.dst, in.src = dst, src
 		if wide && dst != 0 && src != 0 {
@@ -164,7 +165,6 @@ func boundsLowerX86(inst *x86asm.Inst, next uint64) boundsInst {
 		in.dst, in.src, in.other = dst, dst, src
 	case x86asm.PCMPESTRI, x86asm.PCMPISTRI: // write ECX
 		return boundsInst{}
-	case x86asm.MOVUPS, x86asm.MOVAPS, x86asm.MOVUPD, x86asm.MOVAPD, x86asm.MOVDQU, x86asm.MOVDQA, x86asm.MOVSS, x86asm.MOVSD_XMM:
 	default:
 		// Remaining vector instructions only write their first operand.
 		if r, ok := inst.Args[0].(x86asm.Reg); !ok || r < x86asm.X0 || r > x86asm.X15 {

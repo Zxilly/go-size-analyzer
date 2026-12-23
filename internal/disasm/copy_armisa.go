@@ -19,6 +19,8 @@ func copyARM(code []byte, pc uint64) []PossibleStr {
 			ref, ok = copyARMLoop(code, pc, i)
 		case copyLegacyBack:
 			ref, ok = copyARMLegacy(code, pc, i)
+		default:
+			continue
 		}
 		if ok {
 			refs = append(refs, ref)

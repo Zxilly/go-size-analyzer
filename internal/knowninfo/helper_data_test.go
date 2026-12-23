@@ -24,7 +24,7 @@ func TestHelperReferences(t *testing.T) {
 			limit: uint64(len(data)), ptr: 8, order: binary.LittleEndian, minor: 27,
 			valid:   func(a, n uint64) bool { return a+n <= uint64(len(data)) },
 			read:    func(a, n uint64) ([]byte, error) { return data[a : a+n], nil },
-			resolve: func(v, slot uint64) uint64 { return v },
+			resolve: func(v, _ uint64) uint64 { return v },
 		},
 		base: base, cache: gore.ModuleDataSection{Address: cache, Length: 32},
 		symbols: entity.AddrSpace{typ: {AddrPos: &entity.AddrPos{Addr: typ, Size: 80}, Symbol: entity.NewSymbol("type:T", typ, 80, entity.AddrTypeData), SourceType: entity.AddrSourceTyp}},

@@ -102,7 +102,10 @@ func DescriptorReferences(code []byte, pc uint64, arch string, calls map[uint64]
 		return nil
 	}
 
-	f := descriptorBuffers.Get().(*descriptorFlow)
+	f, ok := descriptorBuffers.Get().(*descriptorFlow)
+	if !ok {
+		f = new(descriptorFlow)
+	}
 	defer f.release()
 	f.reset()
 	// A missed instruction boundary could hide a branch or a register write,
@@ -231,12 +234,16 @@ func (f *descriptorFlow) link(size, pc uint64, calls map[uint64]string, arch str
 				if arch == "arm64" {
 					op.writes = 1<<16 | 1<<17 | 1<<25 | 1<<30
 				}
+			default:
+				continue
 			}
 		case descriptorBranch, descriptorJump:
 			// Anything outside the function is a tail call.
 			if target := op.value - pc; target < size {
 				f.edges = append(f.edges, descriptorEdge{target: uint32(target), source: uint32(i)})
 			}
+		default:
+			continue
 		}
 	}
 	slices.SortFunc(f.edges, func(a, b descriptorEdge) int { return int(a.target) - int(b.target) })

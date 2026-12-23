@@ -98,7 +98,10 @@ func descriptorValueX86(op *descriptorOp, inst *x86asm.Inst, pc uint64) {
 
 // descriptorMaskX86 includes partial registers: writing AH changes RAX.
 func descriptorMaskX86(arg x86asm.Arg) uint32 {
-	r, _ := arg.(x86asm.Reg)
+	r, ok := arg.(x86asm.Reg)
+	if !ok {
+		return 0
+	}
 	switch {
 	case r >= x86asm.AL && r <= x86asm.BL:
 		return 1 << (r - x86asm.AL)
