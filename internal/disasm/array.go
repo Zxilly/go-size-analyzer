@@ -3,7 +3,12 @@ package disasm
 import (
 	"encoding/binary"
 	"strings"
+	"sync"
 )
+
+// Buffers contain no pointers or input bytes. Only keep ordinary-sized
+// functions between calls; one large init function must not pin its storage.
+var arrayBuffers sync.Pool
 
 // ArrayReferences finds the arrays read by compiler-generated map literal
 // loops and checked global slice indexing. A Header result identifies a
@@ -15,22 +20,27 @@ func ArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]strin
 	}
 	// Only decode candidate functions. Most do not have a global slice
 	// load or a loop that calls mapassign.
-	var ops []arrayOp
-	var scratch [128]arrayOp
+	var decode func([]arrayOp, []byte, uint64) []arrayOp
 	switch arch {
 	case "amd64":
 		if !arrayCandidateX86(code, pc, calls) {
 			return nil
 		}
-		ops = arrayDecodeX86(scratch[:0], code, pc)
+		decode = arrayDecodeX86
 	case "arm64":
 		if !arrayCandidateARM(code, pc, calls) {
 			return nil
 		}
-		ops = arrayDecodeARM(scratch[:0], code, pc)
+		decode = arrayDecodeARM
 	default:
 		return nil
 	}
+	buf, ok := arrayBuffers.Get().(*[]arrayOp)
+	if !ok {
+		buf = new([]arrayOp)
+		*buf = make([]arrayOp, 0, 256)
+	}
+	ops := decode((*buf)[:0], code, pc)
 	var refs []PossibleStr
 	for i, op := range ops {
 		switch op.kind {
@@ -46,6 +56,10 @@ func ArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]strin
 			continue
 		}
 	}
+	if cap(ops) <= 8192 {
+		*buf = ops[:0]
+	}
+	arrayBuffers.Put(buf)
 	return refs
 }
 

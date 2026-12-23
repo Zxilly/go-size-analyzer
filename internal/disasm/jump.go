@@ -1,6 +1,9 @@
 package disasm
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"sync"
+)
 
 const (
 	jumpEntrySize  = 8
@@ -40,6 +43,8 @@ func JumpReferences(code []byte, pc uint64, arch string, read func(addr, size ui
 	default:
 		return nil
 	}
+
+	defer flow.release()
 
 	// A case may dispatch again on the same index, leaving the first table as
 	// its only predecessor. Each table found can therefore bound further ones.
@@ -165,8 +170,30 @@ type jumpFlow struct {
 	preds map[int][]int32 // op index to the branches that target it
 }
 
+var jumpBuffers sync.Pool
+
 func newJumpFlow(code []byte, pc uint64) *jumpFlow {
-	return &jumpFlow{pc: pc, size: uint64(len(code)), start: make([]int32, len(code))}
+	f, ok := jumpBuffers.Get().(*jumpFlow)
+	if !ok {
+		f = &jumpFlow{ops: make([]jumpOp, 0, len(code)/4)}
+	}
+	f.pc, f.size = pc, uint64(len(code))
+	if cap(f.start) < len(code) {
+		f.start = make([]int32, len(code))
+	} else {
+		f.start = f.start[:len(code)]
+		clear(f.start)
+	}
+	return f
+}
+
+func (f *jumpFlow) release() {
+	// No input, CFG edges or table results may survive extraction.
+	if cap(f.ops) <= 8192 && cap(f.start) <= 32<<10 {
+		f.ops = f.ops[:0]
+		f.preds = nil
+		jumpBuffers.Put(f)
+	}
 }
 
 // begin records an instruction boundary. An instruction may emit several ops.
