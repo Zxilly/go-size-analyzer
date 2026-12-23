@@ -47,7 +47,7 @@ func arrayCandidateX86(code []byte, pc uint64, calls map[uint64]string) bool {
 			return true
 		}
 	}
-	return boundsCandidateX86(code)
+	return boundsCandidateX86(code) || arrayBaseCandidateX86(code)
 }
 
 func arrayDecodeX86(ops []arrayOp, code []byte, pc uint64) []arrayOp {

@@ -65,7 +65,11 @@ func ArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]strin
 				markJoins(ops)
 				joined = true
 			}
-			if ref, ok := boundsArray(ops, i, code, pc, arch); ok {
+			ref, ok := boundsArray(ops, i, code, pc, arch)
+			if !ok {
+				ref, ok = boundsArrayBase(ops, i, code, pc, arch)
+			}
+			if ok {
 				refs = appendBounds(refs, ref)
 			}
 		default:

@@ -3,6 +3,7 @@ package disasm
 func arrayCandidateARM(code []byte, pc uint64, calls map[uint64]string) bool {
 	var paired, bounds, fixed bool
 	guard := -1 // latest B.HS following a 64-bit comparison
+	table := -1 // latest ADRP
 	for i := 0; i+4 <= len(code); i += 4 {
 		ins := arrayLE.Uint32(code[i:])
 		if ins&0xfc000000 == 0x94000000 {
@@ -19,10 +20,12 @@ func arrayCandidateARM(code []byte, pc uint64, calls map[uint64]string) bool {
 			cmp := arrayLE.Uint32(code[i-4:])
 			if cmp&0xff80001f == 0xf100001f || cmp&0xffe0fc1f == 0xeb00001f {
 				guard = i
+				fixed = fixed || table >= 0 && i-table <= 4*(baseWindow+2)
 			}
 		}
-		if ins&0x9f000000 == 0x90000000 && guard >= 0 && i-guard <= 4*boundsWindow {
-			fixed = true
+		if ins&0x9f000000 == 0x90000000 {
+			table = i
+			fixed = fixed || guard >= 0 && i-guard <= 4*boundsWindow
 		}
 	}
 	return bounds && (paired || fixed)
