@@ -86,6 +86,48 @@ func TestELFFileMetadataExtendedSectionIndices(t *testing.T) {
 	require.Empty(t, got)
 }
 
+func TestELFRelocationMetadata(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		class  elf.Class
+		kind   elf.SectionType
+		stride uint64
+	}{
+		{".rel", elf.ELFCLASS32, elf.SHT_REL, 8},
+		{".rela", elf.ELFCLASS64, elf.SHT_RELA, 24},
+		{".rel.text", elf.ELFCLASS64, elf.SHT_REL, 16},
+		{".custom", elf.ELFCLASS32, elf.SHT_RELA, 12},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w, data := elfMetadataFixture(tt.class, binary.BigEndian)
+			s := &elf.Section{SectionHeader: elf.SectionHeader{
+				Name: tt.name, Type: tt.kind, Offset: 0x380,
+				Entsize: tt.stride, Size: 2 * tt.stride, FileSize: 2 * tt.stride,
+			}}
+			w.file.Sections = append(w.file.Sections, s)
+			metadata := func() []MetadataRange {
+				t.Helper()
+				got, err := LoadFileMetadata(w, bytes.NewReader(data), uint64(len(data)))
+				require.NoError(t, err)
+				require.Len(t, got.Symbols, 2, "an invalid relocation layout should not hide unrelated symbols")
+				return got.Ranges
+			}
+			expected := metadataRange(s.Offset, s.FileSize, "elf-relocations")
+			require.Contains(t, metadata(), expected)
+			s.Type = elf.SHT_PROGBITS
+			require.NotContains(t, metadata(), expected)
+			s.Type = tt.kind
+			s.Entsize = 0
+			require.NotContains(t, metadata(), expected)
+			s.Entsize = tt.stride
+			s.Size--
+			require.NotContains(t, metadata(), expected)
+			s.FileSize--
+			require.NotContains(t, metadata(), metadataRange(s.Offset, s.FileSize, "elf-relocations"))
+		})
+	}
+}
+
 func TestELFFileMetadataRejectsMalformedTables(t *testing.T) {
 	for name, mutate := range map[string]func(*ElfWrapper, []byte){
 		"overflow":            func(w *ElfWrapper, _ []byte) { w.file.Sections[3].Offset = math.MaxUint64 },

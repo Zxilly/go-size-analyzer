@@ -17,10 +17,10 @@ func recognizedSection(s *entity.Section) bool {
 		return true
 	}
 	switch s.Name {
-	case ".symtab", ".strtab", ".shstrtab", ".dynsym", ".dynstr", ".dynamic", ".gnu.hash", ".hash", ".gosymtab", ".gopclntab", ".typelink", ".itablink", ".go.buildinfo", ".go.module", ".go.func", ".go.fipsinfo", ".eh_frame", ".eh_frame_hdr", ".pdata", ".xdata", ".idata", ".reloc", "__LINKEDIT":
+	case ".symtab", ".strtab", ".shstrtab", ".dynsym", ".dynstr", ".dynamic", ".gnu.hash", ".hash", ".gosymtab", ".gopclntab", ".typelink", ".itablink", ".go.buildinfo", ".go.module", ".go.func", ".data.rel.ro.go.func", ".go.fipsinfo", ".eh_frame", ".eh_frame_hdr", ".pdata", ".xdata", ".idata", ".reloc", "__LINKEDIT":
 		return true
 	}
-	return strings.HasPrefix(s.Name, ".note") || strings.HasPrefix(s.Name, ".rel.") || strings.HasPrefix(s.Name, ".rela.")
+	return strings.HasPrefix(s.Name, ".note")
 }
 
 func (k *KnownInfo) BuildFileCoverage(reader io.ReaderAt, sections []*entity.Section, details bool) (*entity.FileCoverage, error) {

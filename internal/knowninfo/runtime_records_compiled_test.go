@@ -155,6 +155,20 @@ func TestRuntimeRecordsAcrossFormats(t *testing.T) {
 	for _, target := range [][2]string{{"linux", "386"}, {"linux", "mips"}, {"windows", "amd64"}, {"darwin", "arm64"}, {"js", "wasm"}} {
 		t.Run(target[0]+"-"+target[1], func(t *testing.T) {
 			k, _ := loadRuntimeRecords(t, buildRuntimeRecordsBinary(t, target[0], target[1], true))
+			compiler, err := k.Gore.GetCompilerVersion()
+			require.NoError(t, err)
+			types := k.runtime.md.Types()
+			var typeRanges []recognizedRange
+			for _, r := range k.runtime.recognized {
+				if r.source == "runtime:types" {
+					typeRanges = append(typeRanges, r)
+				}
+			}
+			if minor := goMinorVersion(compiler.Name); minor == 27 || minor == 28 {
+				require.Equal(t, []recognizedRange{{types.Address, types.Length, "runtime:types"}}, typeRanges)
+			} else {
+				require.Empty(t, typeRanges, "earlier runtime.types ranges can include arbitrary rodata")
+			}
 			for _, claims := range runtimeClaims(k, addrSourceInitTask) {
 				require.Len(t, claims, 1)
 			}

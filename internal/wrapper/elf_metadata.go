@@ -14,16 +14,31 @@ func (e *ElfWrapper) loadFileMetadata(r metadataReader) (FileMetadata, error) {
 	if e == nil || e.file == nil || e.file.ByteOrder == nil {
 		return result, errors.New("missing ELF metadata header")
 	}
-	entrySize := uint64(24)
+	entrySize, word := uint64(24), uint64(8)
 	switch e.file.Class {
 	case elf.ELFCLASS32:
-		entrySize = 16
+		entrySize, word = 16, 4
 	case elf.ELFCLASS64:
 	default:
 		return result, fmt.Errorf("unsupported ELF symbol class %v", e.file.Class)
 	}
 	for index, s := range e.file.Sections {
 		if s.Type == elf.SHT_NOBITS || s.Type == elf.SHT_NULL {
+			continue
+		}
+		if s.Type == elf.SHT_REL || s.Type == elf.SHT_RELA {
+			// The Go internal linker can use a bare .rel or .rela.
+			// Each record holds offset, info and an optional addend.
+			stride := 2 * word
+			if s.Type == elf.SHT_RELA {
+				stride += word
+			}
+			if s.Flags&elf.SHF_COMPRESSED != 0 || s.Entsize != stride || s.Size != s.FileSize || s.Size%stride != 0 {
+				continue
+			}
+			if err := r.add(&result, s.Offset, s.FileSize, "elf-relocations"); err != nil {
+				return result, err
+			}
 			continue
 		}
 		if s.Type == elf.SHT_STRTAB || s.Type == elf.SHT_SYMTAB_SHNDX || elfCompilerMetadata(s.Name) {

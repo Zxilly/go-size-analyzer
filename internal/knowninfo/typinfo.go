@@ -120,6 +120,16 @@ func (k *KnownInfo) AnalyzeTypes() error {
 	}
 	k.findStaticInterfaces(md, typeAddrCache, itabs)
 
+	// Go 1.27 moved typelinks into a dedicated STYPE range, even when
+	// PE merges it into .rdata. Older runtime.types ranges can include
+	// unrelated read-only data. Keep existing package claims authoritative.
+	if compiler, err := k.Gore.GetCompilerVersion(); err == nil && compiler != nil {
+		minor := goMinorVersion(compiler.Name)
+		if minor > typelinksMaxGo && minor <= runtimeRecordsMaxGo && md.TypeLink().Length == 0 {
+			k.RecognizeData(typesStart, typesSection.Length, "runtime:types")
+		}
+	}
+
 	return nil
 }
 
