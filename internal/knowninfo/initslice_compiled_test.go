@@ -73,7 +73,7 @@ func main() {
 
 func TestCompiledInitSlices(t *testing.T) {
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/initslice\n\ngo 1.26\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/initslice\n\ngo 1.25\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.go"), []byte(initSliceSource), 0o600))
 	want := map[string]uint64{"main.pairs": 2800, "main.wides": 3600, "main.bytes": 900}
 
