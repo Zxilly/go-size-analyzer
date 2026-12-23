@@ -33,7 +33,8 @@ func arrayCandidateX86(code []byte, pc uint64, calls map[uint64]string) bool {
 		return false
 	}
 	// Look for MOVQ global(SB),reg followed by a second MOVQ or a
-	// comparison. The full decoder below checks instruction boundaries.
+	// comparison. Allow alignment NOPs (cmd/internal/obj/x86.fillnop)
+	// before the comparison. The decoder checks instruction boundaries.
 	for i := 0; i+10 < len(code); {
 		n := bytes.IndexByte(code[i:], 0x8b)
 		if n < 0 {
@@ -41,7 +42,8 @@ func arrayCandidateX86(code []byte, pc uint64, calls map[uint64]string) bool {
 		}
 		i += n + 1
 		if i >= 2 && i+8 < len(code) && code[i-2]&0xfb == 0x48 && code[i]&0xc7 == 5 &&
-			(code[i+6] == 0x39 || code[i+6] == 0x3b || code[i+6] == 0x8b && code[i+7]&0xc7 == 5) {
+			(code[i+6] == 0x39 || code[i+6] == 0x3b || code[i+6] == 0x8b && code[i+7]&0xc7 == 5 ||
+				code[i+5] == 0x90 || code[i+5] == 0x66 || code[i+5] == 0x0f && code[i+6] == 0x1f) {
 			return true
 		}
 	}
@@ -169,6 +171,8 @@ func decodeArrayOperand(op *arrayOp, inst *x86asm.Inst, pc uint64, reg uint8) {
 			if inst.Op == x86asm.LEA {
 				if inst.DataSize == 64 && mem.Disp == 0 {
 					op.kind = arrayAdd
+				} else if inst.DataSize == 64 && mem.Index == 0 && mem.Disp > 0 && mem.Disp < 64 {
+					op.kind = arrayOffset
 				}
 			} else if inst.MemBytes > 0 {
 				op.kind = arrayLoad

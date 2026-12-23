@@ -100,6 +100,7 @@ const (
 	arrayGlobal
 	arrayLoad
 	arrayAdd
+	arrayOffset
 	arrayShift
 	arrayCmp
 	arrayCmpN
@@ -230,7 +231,7 @@ func mapArrays(ops []arrayOp, start int, calls map[uint64]string, arch string, r
 				if len(trace.reads) == 1 && !stringKeys {
 					return refs
 				}
-				refs = append(refs, PossibleStr{Addr: a.addr, Size: count * a.stride, Array: true, StringElements: stringKeys})
+				refs = append(refs, PossibleStr{Addr: a.addr, Size: count * uint64(a.stride), Array: true, StringElements: stringKeys})
 			}
 			return refs
 		}
@@ -306,6 +307,17 @@ func sliceArray(ops []arrayOp, start int, calls map[uint64]string) (PossibleStr,
 					trace.regs[next.dst] = arrayValue{addr: header}
 					continue
 				}
+				// A split load may materialize the address of the second
+				// chunk separately. Only offset an already indexed element.
+				if next.kind == arrayOffset {
+					v := trace.regs[next.base]
+					if v.addr != header || v.offset != 0 || next.addr >= uint64(v.stride) {
+						break
+					}
+					v.offset = uint32(next.addr)
+					trace.regs[next.dst] = v
+					continue
+				}
 				if !trace.step(next) {
 					break
 				}
@@ -324,7 +336,8 @@ func sliceArray(ops []arrayOp, start int, calls map[uint64]string) (PossibleStr,
 
 type arrayValue struct {
 	addr   uint64
-	stride uint64
+	stride uint32
+	offset uint32
 }
 type arrayRead struct {
 	arrayValue
@@ -354,21 +367,30 @@ func (t *arrayTrace) step(op arrayOp) bool {
 		v = t.regs[op.base]
 		word = t.word[op.base]
 	case arrayShift:
-		v.stride = t.regs[op.base].stride * uint64(op.scale)
+		if t.regs[op.base].offset != 0 {
+			return false
+		}
+		v.stride = t.regs[op.base].stride * uint32(op.scale)
 	case arrayLoad, arrayAdd:
 		a, b := t.regs[op.base], t.regs[op.index]
+		if a.offset != 0 || b.offset != 0 {
+			if op.kind != arrayLoad || op.index != 0 || op.addr != 0 {
+				return false
+			}
+			op.addr = uint64(a.offset)
+		}
 		if b.addr != 0 && op.scale == 1 {
 			a, b = b, a
 		}
 		if b.addr != 0 || op.index != 0 && b.stride == 0 || a == (arrayValue{}) {
 			return false
 		}
-		v = arrayValue{addr: a.addr, stride: a.stride + b.stride*uint64(op.scale)}
+		v = arrayValue{addr: a.addr, stride: a.stride + b.stride*uint32(op.scale)}
 		if v.stride > 64 {
 			return false
 		}
 		if op.kind == arrayLoad {
-			if v.addr == 0 || op.addr >= v.stride || op.addr+uint64(op.width) > v.stride {
+			if v.addr == 0 || op.addr >= uint64(v.stride) || op.addr+uint64(op.width) > uint64(v.stride) {
 				return false
 			}
 			if op.width == 8 {
