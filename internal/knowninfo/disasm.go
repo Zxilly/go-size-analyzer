@@ -77,6 +77,7 @@ func (k *KnownInfo) Disasm() error {
 	}
 	k.extractFunctions(e, consume)
 	k.collectMapTables(e, consume)
+	k.collectStdlibArray(consume)
 	k.CollectDictionaries()
 
 	slog.Info(fmt.Sprintf("Disassemble functions done, took %s, added %d, throw %d", time.Since(startTime), added, throw))
