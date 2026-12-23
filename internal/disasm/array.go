@@ -164,7 +164,7 @@ func mapArrays(ops []arrayOp, start int, calls map[uint64]string, arch string, r
 		op := ops[i]
 		if op.kind == arrayCall {
 			name := calls[op.addr]
-			if !mapAssign(name) || len(trace.reads) != 2 {
+			if !mapAssign(name) || len(trace.reads) == 0 || len(trace.reads) > 2 {
 				return refs
 			}
 			if cond.kind == arrayGE {
@@ -197,6 +197,11 @@ func mapArrays(ops []arrayOp, start int, calls map[uint64]string, arch string, r
 			}
 			for _, a := range trace.reads {
 				stringKeys := name == "mapassign_faststr" && a.stride == 16 && trace.word[keyPtr] == a.addr && trace.word[keyLen] == a.addr+8
+				// A map with zero-sized values may only have a key
+				// table. Require both ABI argument words for that case.
+				if len(trace.reads) == 1 && !stringKeys {
+					return refs
+				}
 				refs = append(refs, PossibleStr{Addr: a.addr, Size: count * a.stride, Array: true, StringElements: stringKeys})
 			}
 			return refs

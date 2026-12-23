@@ -29,11 +29,15 @@ func TestCompilerGeneratedArrays(t *testing.T) {
 	for i := range count {
 		fmt.Fprintf(&program, "%d:\"array-test-val-%04d\",\n", i+54321, i)
 	}
+	program.WriteString("}\nvar set = map[string]struct{}{\n")
+	for i := range count {
+		fmt.Fprintf(&program, "\"array-test-set-%04d\":{},\n", i)
+	}
 	program.WriteString(`}
 var table = [][4]int{{1,2,3,4},{5,6,7,8}}
 //go:noinline
 func entry(i int) [4]int { return table[i] }
-func main(){println(entry(0)[0],keys["x"],values[54321])}
+func main(){println(entry(0)[0],keys["x"],values[54321],len(set))}
 `)
 	require.NoError(t, os.WriteFile(source, program.Bytes(), 0o600))
 	for _, arch := range []string{"amd64", "arm64"} {
@@ -66,7 +70,7 @@ func main(){println(entry(0)[0],keys["x"],values[54321])}
 			ro := f.Section(".rodata")
 			data, err := ro.Data()
 			require.NoError(t, err)
-			var keys, values, lookup bool
+			var keys, values, lookup, set bool
 			for _, sym := range syms {
 				if sym.Name != "main.entry" && !strings.HasPrefix(sym.Name, "main.map.init.") && sym.Name != "main.init" {
 					continue
@@ -88,10 +92,16 @@ func main(){println(entry(0)[0],keys["x"],values[54321])}
 					require.Less(t, start, uint64(len(data)))
 					require.LessOrEqual(t, start+r.Size, uint64(len(data)))
 					if r.StringElements {
-						keys = true
 						require.Equal(t, uint64(16*count), r.Size)
 						p := f.ByteOrder.Uint64(data[start:]) - ro.Addr
-						require.Equal(t, "array-test-key-0000", string(data[p:p+19]))
+						switch first := string(data[p : p+19]); first {
+						case "array-test-key-0000":
+							keys = true
+						case "array-test-set-0000":
+							set = true
+						default:
+							t.Fatalf("unexpected key %q", first)
+						}
 					} else if r.Size == 8*count {
 						first := f.ByteOrder.Uint64(data[start:])
 						require.Contains(t, []uint64{12345, 54321}, first)
@@ -99,6 +109,7 @@ func main(){println(entry(0)[0],keys["x"],values[54321])}
 					}
 				}
 			}
+			require.True(t, set, "missing key table for zero-sized values")
 			require.True(t, keys, "missing string key table")
 			require.True(t, values, "missing key table of map with pointer-bearing values")
 			require.True(t, lookup, "missing indexed slice")
