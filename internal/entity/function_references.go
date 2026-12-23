@@ -17,6 +17,31 @@ type FunctionEvidence struct {
 
 const functionEvidenceLimit = 8
 
+// RecordInlineReference shares an existing instruction reference with its
+// innermost inlined package. The physical function keeps its own reference.
+// Inlining alone establishes neither a definition nor a new byte range.
+func (f *Function) RecordInlineReference(pkg *Package, addr, size uint64) {
+	if pkg == nil || pkg == f.pkg || size == 0 {
+		return
+	}
+	old := f.disasm[addr]
+	if old == nil {
+		return
+	}
+	claims := old.evidence
+	if len(claims) == 0 {
+		claims = []*Addr{old}
+	}
+	for _, a := range claims {
+		if a.Size == size && a.Role == AddrRoleReference && a.Boundary == "instruction" {
+			ref := Addr{AddrPos: a.AddrPos, Function: f, Pkg: pkg, SourceType: AddrSourceInline}
+			ref.setSourceEvidence()
+			pkg.AddSymbolCoverage(&ref)
+			return
+		}
+	}
+}
+
 // SetReferenceSummary projects the existing instruction evidence onto the same
 // native, file-backed sections used by the byte ledger. Keep this separate from
 // Size: references may overlap definitions and references from other functions.

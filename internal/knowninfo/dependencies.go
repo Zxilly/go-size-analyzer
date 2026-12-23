@@ -18,6 +18,9 @@ import (
 // Dependencies a pseudo package for the whole binary
 type Dependencies struct {
 	k *KnownInfo
+	// A view of GoRE's existing bytes. PCLNTab rebuilds the full function
+	// table on every call, even when only one inline frame is needed.
+	pclnData []byte
 
 	TopPkgs entity.PackageMap
 	Trie    *trie.PathTrie[*entity.Package]
@@ -185,6 +188,9 @@ func (k *KnownInfo) LoadPackages(f *gore.GoFile, isWasm bool) error {
 	pclntab, err := f.PCLNTab()
 	if err != nil {
 		return err
+	}
+	if !isWasm && len(pclntab.Funcs) > 0 && pclntab.Funcs[0].LineTable != nil {
+		pkgs.pclnData = pclntab.Funcs[0].LineTable.Data
 	}
 	if w, ok := k.Wrapper.(*wrapper.WasmWrapper); ok {
 		if err := w.IndexFunctions(f.FileInfo.Arch, pclntab.Funcs); err != nil {

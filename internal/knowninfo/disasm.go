@@ -52,6 +52,7 @@ func (k *KnownInfo) Disasm() error {
 		e.SetRuntimeCalls(helpers, k.ResolveDataPointer)
 	}
 
+	inline := k.inlineReferences()
 	added, throw := 0, 0
 	consume := func(fn *entity.Function, refs []disasm.PossibleStr) {
 		for _, ref := range refs {
@@ -76,6 +77,9 @@ func (k *KnownInfo) Disasm() error {
 				k.RecordInterfaceLoad(ref.Addr, ref.Size, fn)
 			}
 			k.KnownAddr.InsertDisasm(ref.Addr, ref.Size, fn, source)
+			if ref.Array || ref.Copy {
+				inline.record(fn, ref.PC, ref.Addr, ref.Size)
+			}
 		}
 	}
 	k.extractFunctions(e, consume)

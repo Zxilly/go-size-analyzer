@@ -27,4 +27,5 @@ const (
 	AddrSourceStaticRead      AddrSourceType = "static_read"
 	AddrSourceStaticHeader    AddrSourceType = "static_header"
 	AddrSourceStaticInterface AddrSourceType = "static_interface"
+	AddrSourceInline          AddrSourceType = "inline_reference"
 )
