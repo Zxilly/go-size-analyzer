@@ -42,9 +42,10 @@ func packedMap(ops []arrayOp, start int, code []byte, pc uint64, arch string, ca
 		base.kind != arrayAddress || base.dst == 0 || base.dst == idx || base.addr == 0 || base.addr+size < base.addr {
 		return none, false
 	}
+	comparesPointers := compare.base == dst.dst && compare.index == src.dst || compare.base == src.dst && compare.index == dst.dst
 	if src.kind != arrayAdd || src.base != base.dst || src.index != idx || src.scale != 1 || src.dst == 0 || src.dst == base.dst || src.dst == idx ||
 		dst.dst == 0 || dst.dst == base.dst || dst.dst == idx || dst.dst == src.dst || compare.kind != arrayCmp ||
-		!(compare.base == dst.dst && compare.index == src.dst || compare.base == src.dst && compare.index == dst.dst) ||
+		!comparesPointers ||
 		load.kind != arrayLoad || load.base != base.dst || load.index != idx || load.scale != 1 || load.addr != 0 || load.width != 8 || load.dst == 0 {
 		return none, false
 	}
