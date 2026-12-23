@@ -5,11 +5,14 @@ func domainTripleARM(ins uint32) bool {
 	return ins&0xffe0fc00 == 0x8b000400 && ins>>16&31 == ins>>5&31
 }
 
-// domainLoadARM matches LDRB with an immediate or 64-bit register offset, not
-// relative to the stack pointer.
+// domainLoadARM matches LDRB with an immediate or 64-bit register offset.
+// Go reserves R27 (REGTMP) for address expansion. A large stack offset can
+// turn a reload of an already checked index into ADD from SP, then LDRB
+// through R27. Neither base proves a fresh byte.
 func domainLoadARM(ins uint32) bool {
 	immediate := ins&0xffc00000 == 0x39400000 || ins&0xffe00c00 == 0x38400000
-	return (immediate || ins&0xffe0ec00 == 0x38606800) && ins>>5&31 != 31
+	base := ins >> 5 & 31
+	return base != 31 && base != 27 && (immediate || ins&0xffe0ec00 == 0x38606800)
 }
 
 // domainCandidateARM requires a byte load, then an index multiplied by three

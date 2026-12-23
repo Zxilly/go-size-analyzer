@@ -24,6 +24,7 @@ type node struct{ b byte; ok bool }
 var full = [256][]*int{3: {new(int)}, 250: {new(int), new(int)}}
 var second = [256][]*int{7: {new(int)}}
 var large = [300][]*int{9: {new(int)}}
+var mid = [200][]*int{5: {new(int)}}
 var small = [16][]*int{5: {new(int)}}
 var two = [2][]*int{1: {new(int)}}
 var pairs = [256][2]string{4: {"a", "b"}}
@@ -80,6 +81,26 @@ func rejectChecked(p []byte, i int) ([]*int, int) {
 func clobber() { println() }
 
 //go:noinline
+func useBuffer(b []byte) {
+ if len(b) > 9000 {
+  println(b[0])
+ }
+}
+
+// A large frame puts the saved argument outside the range of a single
+// LDRB on arm64. The assembler uses its scratch register to reload it.
+//
+//go:noinline
+func rejectSpillLargeFrame(b byte) []*int {
+ var buf [8192]byte
+ if b < 200 {
+  useBuffer(buf[:])
+  return mid[b]
+ }
+ return nil
+}
+
+//go:noinline
 func rejectSpill(p []byte, i int) []*int {
 	b := p[i]
 	if b < 16 {
@@ -120,7 +141,7 @@ func main() {
 	n := &node{p[0], p[1] == 0}
 	c, d := rejectChecked(p, 0)
 	println(wantFull(p, 1), wantSwitch(p, 1, p[2]), wantLarge(n), rejectGuard(p, 1), rejectGuardWide(p, 1), rejectMask(p, 1), rejectShift(p, 1), c, d,
-		rejectSpill(p, 1), rejectSwitch(p, 1), rejectParameter(p[2]), rejectStride(p, 1)[0], ambiguousBool(n))
+		rejectSpillLargeFrame(p[0]), rejectSpill(p, 1), rejectSwitch(p, 1), rejectParameter(p[2]), rejectStride(p, 1)[0], ambiguousBool(n))
 }
 `
 
