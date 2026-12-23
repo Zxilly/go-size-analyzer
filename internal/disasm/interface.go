@@ -13,6 +13,15 @@ import (
 	"github.com/Zxilly/go-size-analyzer/internal/wrapper"
 )
 
+// RangeCheck identifies the extra data-layout evidence an instruction
+// candidate still needs. It fits in the last byte of PossibleStr.
+type RangeCheck uint8
+
+const (
+	NoRangeCheck RangeCheck = iota
+	CheckStringData
+)
+
 type PossibleStr struct {
 	Addr, Size     uint64
 	TypeAddr       uint64
@@ -25,6 +34,7 @@ type PossibleStr struct {
 	Jump           bool
 	Array          bool
 	StringElements bool
+	Check          RangeCheck
 }
 
 type extractorFunc func(code []byte, pc uint64) []PossibleStr
@@ -128,6 +138,10 @@ func (e *Extractor) Extract(start, end uint64) []PossibleStr {
 	}
 	refs = append(refs, CopyReferences(code, start, e.goarch)...)
 	refs = append(refs, DescriptorReferences(code, start, e.goarch, e.runtimeCalls)...)
+	for _, ref := range SubstringReferences(code, start, e.goarch, e.runtimeCalls) {
+		ref.Check = CheckStringData
+		refs = append(refs, ref)
+	}
 	for _, a := range ArrayReferences(code, start, e.goarch, e.runtimeCalls) {
 		if a.Header {
 			var ok bool

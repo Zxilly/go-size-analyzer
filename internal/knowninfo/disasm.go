@@ -30,6 +30,10 @@ func (k *KnownInfo) Disasm() error {
 	descriptors := k.helperData()
 	k.configureNativeCalls(e, descriptors != nil)
 
+	var stringData func(uint64, uint64) bool
+	if fields, ok := k.RuntimeData(); ok && k.runtime.md != nil {
+		stringData = k.stringTableTarget(fields)
+	}
 	inline := k.inlineReferences()
 	added, throw := 0, 0
 	consume := func(fn *entity.Function, refs []disasm.PossibleStr) {
@@ -43,7 +47,7 @@ func (k *KnownInfo) Disasm() error {
 				ref.Copy = ref.Helper == disasm.WBMove || ref.Helper == disasm.TypedMemMove
 				ref.Read = !ref.Copy
 			}
-			if !e.ValidateReference(ref) {
+			if !e.ValidateReference(ref) || ref.Check == disasm.CheckStringData && (stringData == nil || !stringData(ref.Addr, ref.Size)) {
 				throw++
 				continue
 			}
@@ -85,7 +89,7 @@ func (k *KnownInfo) configureNativeCalls(e *disasm.Extractor, hasDescriptors boo
 		var equal, move uint64
 		helpers := make(map[uint64]string)
 		for fn := range runtimePkg.Functions {
-			if strings.HasPrefix(fn.Name, "mapassign") || strings.HasPrefix(fn.Name, "panicBounds") || strings.HasPrefix(fn.Name, "panicIndex") {
+			if strings.HasPrefix(fn.Name, "mapassign") || strings.HasPrefix(fn.Name, "panicBounds") || strings.HasPrefix(fn.Name, "panicIndex") || strings.HasPrefix(fn.Name, "panicSlice") {
 				helpers[fn.Addr] = fn.Name
 			}
 			switch fn.Name {
