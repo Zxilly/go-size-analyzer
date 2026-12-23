@@ -49,6 +49,9 @@ func ArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]strin
 		case arrayZero:
 			if i+1 < len(ops) && ops[i+1].kind == arrayJump {
 				refs = mapArrays(ops, i, calls, arch, refs)
+				if ref, ok := packedMap(ops, i, code, pc, arch, calls); ok {
+					refs = append(refs, ref)
+				}
 			}
 		case arrayGlobal:
 			if ref, ok := sliceArray(ops, i, calls); ok {
