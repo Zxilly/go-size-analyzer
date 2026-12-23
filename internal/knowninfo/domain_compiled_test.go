@@ -3,6 +3,7 @@
 package knowninfo
 
 import (
+	"encoding/binary"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +26,17 @@ type mixed struct {
 }
 
 var table = [256][]*int{3: {new(int)}, 200: {new(int), new(int)}, 255: {}}
+type record struct { a, b, c, tail uint32 }
+var shared = &record{51,52,53,54}
+var nested = [256][]*record{1:{{11,12,13,14},{21,22,23,24}},200:{{31,32,33,34},{41,42,43,44},shared,shared}}
+
+//go:noinline
+func lookup(p []byte) uint32 {
+    var n uint32
+    for _,r := range nested[p[0]] {n += r.a*r.b+r.c}
+    return n
+}
+
 var other = [256]mixed{5: {"five", 77}}
 
 //go:noinline
@@ -39,7 +51,7 @@ func readOther(p []byte, i int) (string, int) {
 func main() {
 	p := []byte(os.Args[0])
 	s, n := readOther(p, 0)
-	println(len(readTable(p, 0)), s, n)
+	println(len(readTable(p, 0)), s, n, lookup(p))
 }
 `
 
@@ -89,6 +101,7 @@ func TestCompiledDomainTables(t *testing.T) {
 				bad(&ref)
 				require.Falsef(t, k.validDomain(ref), "%+v", ref)
 			}
+			checkPointerTable(t, k, refs["lookup"], target.gcflags == "")
 			if target.gcflags != "" {
 				return
 			}
@@ -125,4 +138,55 @@ func domainTables(t *testing.T, k *KnownInfo) map[string][]disasm.PossibleStr {
 		}
 	}
 	return refs
+}
+
+// The last field is never read. Neither it nor any linker padding belongs
+// to the reference. Two slots alias the same object.
+func checkPointerTable(t *testing.T, k *KnownInfo, roots []disasm.PossibleStr, checked bool) {
+	t.Helper()
+	require.Len(t, roots, 1)
+	root := roots[0]
+
+	pkg, ok := k.Deps.GetPackage("main")
+	require.True(t, ok)
+	var arrays []uint64
+	var fields []uint32
+	for r := range pkg.GetDisasmAddrSpace().All {
+		if r.Function == nil || r.Function.Name != "lookup" {
+			continue
+		}
+		switch r.SourceType {
+		case entity.AddrSourceStaticArray:
+			arrays = append(arrays, r.Size)
+		case entity.AddrSourceStaticRead:
+			require.Equal(t, uint64(12), r.Size)
+			b, err := k.Wrapper.ReadAddr(r.Addr, 4)
+			require.NoError(t, err)
+			fields = append(fields, binary.LittleEndian.Uint32(b))
+		default:
+			continue
+		}
+	}
+	if !checked {
+		require.Empty(t, arrays)
+		require.Empty(t, fields)
+		return
+	}
+	require.ElementsMatch(t, []uint64{6144, 16, 32}, arrays)
+	require.ElementsMatch(t, []uint32{11, 21, 31, 41, 51}, fields)
+	require.Empty(t, k.pointerTable(root, 0))
+	require.Empty(t, k.pointerTable(root, 65))
+	refs := k.pointerTable(root, 12)
+	require.Len(t, refs, 7)
+	for _, ref := range refs {
+		if !ref.Array {
+			continue
+		}
+		mask := k.DataMask()
+		last := (ref.Addr + ref.Size - 8 - k.runtime.md.Data().Address) / 8
+		saved := mask[last]
+		mask[last] = 0
+		require.Empty(t, k.pointerTable(root, 12), "invalid final slot invalidates the whole graph")
+		mask[last] = saved
+	}
 }

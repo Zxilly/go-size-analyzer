@@ -67,7 +67,7 @@ func TestDomainReferencesX86(t *testing.T) {
 				require.Empty(t, refs, "unaligned table")
 				refs, want = DomainReferences(tt.code, pc, "amd64"), want+fix
 			}
-			require.Equal(t, []PossibleStr{{Addr: want, Size: 6144, Array: true, PC: pc + uint64(tt.base)}}, refs)
+			require.Equal(t, []PossibleStr{{Addr: want, Size: 6144, Array: true, Check: CheckSliceTable, PC: pc + uint64(tt.base)}}, refs)
 			for n := range tt.code {
 				_ = DomainReferences(tt.code[:n], pc, "amd64")
 			}
@@ -126,7 +126,7 @@ func TestDomainReferencesARM(t *testing.T) {
 				require.Empty(t, refs)
 				return
 			}
-			require.Equal(t, []PossibleStr{{Addr: 0x402040, Size: 6144, Array: true, PC: pc + uint64(4*tt.read)}}, refs)
+			require.Equal(t, []PossibleStr{{Addr: 0x402040, Size: 6144, Array: true, Check: CheckSliceTable, PC: pc + uint64(4*tt.read)}}, refs)
 			for n := range code {
 				_ = DomainReferences(code[:n], pc, "arm64")
 			}

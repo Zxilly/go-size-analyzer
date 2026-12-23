@@ -68,6 +68,12 @@ type domainFunc struct {
 // distinguish a byte from a bool converted to an integer. The caller must
 // therefore validate the contents of the table.
 func DomainReferences(code []byte, pc uint64, arch string) []PossibleStr {
+	return scanDomainTables(code, pc, arch, nil)
+}
+
+type pointerTableFunc func(PossibleStr, uint64) []PossibleStr
+
+func scanDomainTables(code []byte, pc uint64, arch string, expand pointerTableFunc) []PossibleStr {
 	if len(code) < 20 || len(code) > 128<<10 || pc+uint64(len(code)) < pc {
 		return nil
 	}
@@ -88,6 +94,7 @@ func DomainReferences(code []byte, pc uint64, arch string) []PossibleStr {
 	}
 	f.link()
 	var refs []PossibleStr
+	var loads []uint64
 	tried := 0
 	for i, op := range f.ops {
 		if !f.triples(op.off) {
@@ -96,8 +103,23 @@ func DomainReferences(code []byte, pc uint64, arch string) []PossibleStr {
 		if tried++; tried > domainCandidates {
 			break
 		}
-		if ref, ok := f.table(i); ok {
+		if ref, paired := f.table(i); ref.Size != 0 {
+			ref.Check = CheckSliceTable
+			if expand != nil {
+				if paired {
+					loads = append(loads, ref.PC)
+				} else {
+					loads = append(loads, 0)
+				}
+			}
 			refs = append(refs, ref)
+		}
+	}
+	if len(loads) != 0 {
+		for i, size := range tracePointerReads(code, pc, arch, loads) {
+			if size != 0 && loads[i] != 0 {
+				refs = append(refs, expand(refs[i], size)...)
+			}
 		}
 	}
 	return refs
@@ -150,6 +172,8 @@ func (f *domainFunc) decode(i int) domainInst {
 
 // table follows the index multiplied by three at ops[i] back to the load of a
 // byte, then evaluates that path and the rest of the block.
+// The second result identifies adjacent pointer and length loads (or one LDP)
+// proven to access the same element. Other layouts still yield the root.
 func (f *domainFunc) table(i int) (PossibleStr, bool) {
 	in := f.decode(i)
 	reg := in.src
@@ -181,6 +205,7 @@ func (f *domainFunc) table(i int) (PossibleStr, bool) {
 		}
 		reg = in.src
 	}
+	first := -1
 	var t domainTrace
 	t.regs[reg].stride = 1
 	for _, at := range slices.Backward(path) {
@@ -194,11 +219,15 @@ func (f *domainFunc) table(i int) (PossibleStr, bool) {
 			break
 		}
 		if t.base != 0 && t.pc == 0 {
+			first = at
 			t.pc = f.pc + uint64(f.ops[at].off)
 		}
 		if t.mask&3 == 3 { // pointer and length
 			size := uint64(domainStride * domainCount)
-			return PossibleStr{Addr: t.base, Size: size, Array: true, PC: t.pc}, t.base%8 == 0 && t.base+size > t.base
+			if t.base%8 != 0 || t.base+size <= t.base {
+				break
+			}
+			return PossibleStr{Addr: t.base, Size: size, Array: true, PC: t.pc}, first >= 0 && at-first <= 1
 		}
 	}
 	return PossibleStr{}, false

@@ -90,6 +90,7 @@ func (k *KnownInfo) configureNativeCalls(e *disasm.Extractor, hasDescriptors boo
 	if k.runtime.md != nil && len(k.DataMask()) != 0 && !k.domainUnchecked() {
 		data, noptr := k.runtime.md.Data(), k.runtime.md.NoPtrData()
 		mask := k.DataMask()
+		e.SetPointerTable(k.pointerTable)
 		e.SetSliceChecks(func(header uint64) bool {
 			if header < data.Address || header%8 != 0 || data.Length < 24 || header-data.Address > data.Length-24 {
 				return false

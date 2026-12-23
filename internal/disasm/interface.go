@@ -52,6 +52,7 @@ type Extractor struct {
 	validators     []validator   // validators for possible strings
 	extractor      extractorFunc // disassembler function for goarch
 	dataCheck      func(addr, size uint64) bool
+	pointerTable   pointerTableFunc
 	sliceHeader    func(header uint64) bool
 	sliceBacking   func(addr, size uint64) bool
 	runtimeCalls   map[uint64]string
@@ -124,6 +125,11 @@ func (e *Extractor) ValidateReference(p PossibleStr) bool {
 	return p.Size > 0 && p.Size <= e.size && p.Addr+p.Size >= p.Addr && e.dataCheck != nil && e.dataCheck(p.Addr, p.Size)
 }
 
+// SetPointerTable enables validation of indirect references from slice tables.
+func (e *Extractor) SetPointerTable(expand func(PossibleStr, uint64) []PossibleStr) {
+	e.pointerTable = expand
+}
+
 func (e *Extractor) Extract(start, end uint64) []PossibleStr {
 	if start < e.textStart || end > e.textEnd || start > end {
 		slog.Debug("skipping function outside text section", "start", fmt.Sprintf("%#x", start), "end", fmt.Sprintf("%#x", end), "textStart", fmt.Sprintf("%#x", e.textStart), "textEnd", fmt.Sprintf("%#x", e.textEnd))
@@ -145,10 +151,7 @@ func (e *Extractor) Extract(start, end uint64) []PossibleStr {
 		ref.Check = CheckStringData
 		refs = append(refs, ref)
 	}
-	for _, ref := range DomainReferences(code, start, e.goarch) {
-		ref.Check = CheckSliceTable
-		refs = append(refs, ref)
-	}
+	refs = append(refs, scanDomainTables(code, start, e.goarch, e.pointerTable)...)
 	arrays := ArrayReferences(code, start, e.goarch, e.runtimeCalls)
 	for _, a := range arrays {
 		if a.Header {
