@@ -207,13 +207,99 @@ func (c *fileCounts) update(id, delta int) {
 	}
 }
 
-func (c *fileCounts) keys(names []string) []string {
-	keys := make([]string, 0, len(c.active))
-	for _, id := range c.active {
-		keys = append(keys, names[id])
+func (c *fileCounts) keys(names, storage []string) []string {
+	if storage == nil {
+		storage = make([]string, len(c.active))
+	}
+	keys := storage[:len(c.active):len(c.active)]
+	for i, id := range c.active {
+		keys[i] = names[id]
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+// Reserve the four lists together, with independent lengths and capacities.
+// Owners is a copy of one sorted list so callers can edit either projection.
+func (r *FileRegion) setNames(names []string, owners, sources, definitions, references *fileCounts) {
+	storage := make([]string, len(owners.active)+len(sources.active)+len(definitions.active)+len(references.active))
+	r.Sources = sources.keys(names, storage)
+	r.DefinitionOwners = definitions.keys(names, storage[len(r.Sources):])
+	r.Referrers = references.keys(names, storage[len(r.Sources)+len(r.DefinitionOwners):])
+	r.Owners = storage[len(storage)-len(owners.active):]
+	if owners == references {
+		copy(r.Owners, r.Referrers)
+	} else {
+		copy(r.Owners, r.DefinitionOwners)
+	}
+}
+
+// FileRegion is large, so incremental slice growth copies much of the report
+// repeatedly. Double the output as needed, bounded by the remaining endpoints.
+// Reserving every endpoint up front would overallocate for hidden boundaries.
+func (c *FileCoverage) appendRegion(region FileRegion, remaining int) {
+	n := len(c.Regions)
+	if n == cap(c.Regions) && n > 0 {
+		grown := make([]FileRegion, n, n+min(n, remaining))
+		copy(grown, c.Regions)
+		c.Regions = grown
+	}
+	c.Regions = append(c.Regions, region)
+}
+
+// fileEvidenceIndex assigns IDs in report order. Two attributed claims can
+// differ in metadata while contributing exactly the same visible evidence.
+// Keep their attribute IDs distinct for totals, but count them together here.
+type fileEvidenceIndex struct {
+	fileCounts
+	byAttribute []int
+	attributes  []int // representative attribute index for each evidence ID
+	previous    []int // IDs in the last attributed region
+}
+
+func newFileEvidenceIndex(attributes []fileAttributes) fileEvidenceIndex {
+	order := make([]int, 0, len(attributes))
+	for i := range attributes {
+		if attributes[i].class == 2 {
+			order = append(order, i)
+		}
+	}
+	slices.SortFunc(order, func(a, b int) int {
+		return compareFileEvidence(attributes[a].FileEvidence, attributes[b].FileEvidence)
+	})
+	byAttribute := make([]int, len(attributes))
+	unique := order[:0]
+	for _, i := range order {
+		if len(unique) == 0 || attributes[unique[len(unique)-1]].FileEvidence != attributes[i].FileEvidence {
+			unique = append(unique, i)
+		}
+		byAttribute[i] = len(unique) // zero is reserved by fileCounts
+	}
+	return fileEvidenceIndex{fileCounts: newFileCounts(len(unique) + 1), byAttribute: byAttribute, attributes: unique}
+}
+
+// Owners, definitions, referrers and sources all follow from the evidence set.
+// Compare membership after all events at the offset, regardless of their order.
+func (e *fileEvidenceIndex) unchanged() bool {
+	if len(e.previous) != len(e.active) {
+		return false
+	}
+	for _, id := range e.previous {
+		if e.counts[id] == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *fileEvidenceIndex) snapshot(attributes []fileAttributes) []FileEvidence {
+	e.previous = append(e.previous[:0], e.active...)
+	slices.Sort(e.previous)
+	items := make([]FileEvidence, len(e.previous))
+	for i, id := range e.previous {
+		items[i] = attributes[e.attributes[id-1]].FileEvidence
+	}
+	return items
 }
 
 func (l *FileLedger) groupIDs() [][]int {
@@ -282,7 +368,10 @@ func (l *FileLedger) Finish(details bool) *FileCoverage {
 	}
 	groups := l.groupIDs()
 	definitions, references, metadata := newFileCounts(len(l.names)), newFileCounts(len(l.names)), newFileCounts(len(l.names))
-	evidence := map[FileEvidence]int{}
+	var evidence fileEvidenceIndex
+	if details {
+		evidence = newFileEvidenceIndex(l.attributes)
+	}
 	sources := [3]fileCounts{newFileCounts(len(l.names)), newFileCounts(len(l.names)), newFileCounts(len(l.names))}
 	counts := [3]int{}
 	result := &FileCoverage{Version: 2, BySource: map[string]uint64{}, PackageSizes: map[string]uint64{}, MetadataSizes: map[string]uint64{}}
@@ -333,28 +422,28 @@ func (l *FileLedger) Finish(details bool) *FileCoverage {
 				result.Unclassified += at - previous
 			}
 			if details {
-				region := FileRegion{FileRange: FileRange{Offset: previous, Size: at - previous}, Class: name, Sources: sources[class].keys(l.names)}
+				region := FileRegion{FileRange: FileRange{Offset: previous, Size: length}, Class: name}
+				if class != 2 {
+					region.Sources = sources[class].keys(l.names, nil)
+					if class == 0 && len(region.Sources) == 0 {
+						region.Sources = []string{"unmapped-file-range"}
+					}
+				}
+				n := len(result.Regions)
+				merge := n > 0 && result.Regions[n-1].Class == name
 				if class == 2 {
-					region.Owners = owners.keys(l.names)
-					region.DefinitionOwners = definitions.keys(l.names)
-					region.Referrers = references.keys(l.names)
-					for item := range evidence {
-						region.Evidence = append(region.Evidence, item)
-					}
-					slices.SortFunc(region.Evidence, compareFileEvidence)
-				}
-				if class == 0 && len(region.Sources) == 0 {
-					region.Sources = []string{"unmapped-file-range"}
-				}
-				if len(result.Regions) > 0 {
-					last := &result.Regions[len(result.Regions)-1]
-					if last.Class == region.Class && slices.Equal(last.Owners, region.Owners) && slices.Equal(last.Sources, region.Sources) && slices.Equal(last.DefinitionOwners, region.DefinitionOwners) && slices.Equal(last.Referrers, region.Referrers) && slices.Equal(last.Evidence, region.Evidence) {
-						last.Size += region.Size
-					} else {
-						result.Regions = append(result.Regions, region)
-					}
+					merge = merge && evidence.unchanged()
 				} else {
-					result.Regions = append(result.Regions, region)
+					merge = merge && slices.Equal(result.Regions[n-1].Sources, region.Sources)
+				}
+				if merge {
+					result.Regions[n-1].Size += length
+				} else {
+					if class == 2 {
+						region.setNames(l.names, owners, &sources[2], &definitions, &references)
+						region.Evidence = evidence.snapshot(l.attributes)
+					}
+					result.appendRegion(region, len(events)-i)
 				}
 			}
 		}
@@ -380,7 +469,7 @@ func (l *FileLedger) Finish(details bool) *FileCoverage {
 						metadata.update(c.owner, delta)
 					}
 					if details {
-						updateFileEvidence(evidence, c.FileEvidence, delta)
+						evidence.update(evidence.byAttribute[id-1], delta)
 					}
 				}
 			}
@@ -400,13 +489,6 @@ func (l *FileLedger) Finish(details bool) *FileCoverage {
 		}
 	}
 	return result
-}
-
-func updateFileEvidence(evidence map[FileEvidence]int, item FileEvidence, delta int) {
-	evidence[item] += delta
-	if evidence[item] == 0 {
-		delete(evidence, item)
-	}
 }
 
 func compareFileEvidence(a, b FileEvidence) int {

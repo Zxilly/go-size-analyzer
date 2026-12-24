@@ -106,6 +106,43 @@ func TestFileLedgerByteOracleCoalescesHiddenBoundaries(t *testing.T) {
 	checkLedgerByteOracle(t, 8, nil, nil)
 }
 
+func TestFileLedgerEvidenceTransitions(t *testing.T) {
+	// Claims for package "a" touch at offset 3 and overlap at offset 5.
+	// Metadata affects the totals, but neither transition changes evidence.
+	claims := []entity.FileClaim{
+		{FileRange: entity.FileRange{Size: 12}, Class: 2, Owner: "z", Source: "symbol", Role: "reference"},
+		{FileRange: entity.FileRange{Size: 3}, Class: 2, Owner: "a", Source: "symbol", Boundary: "encoded"},
+		{FileRange: entity.FileRange{Offset: 3, Size: 4}, Class: 2, Owner: "a", Source: "symbol", Boundary: "encoded", Metadata: true},
+		{FileRange: entity.FileRange{Offset: 5, Size: 3}, Class: 2, Owner: "a", Source: "symbol", Boundary: "encoded"},
+		{FileRange: entity.FileRange{Offset: 8, Size: 4}, Class: 2, Owner: "a", Source: "symbol", Boundary: "declared"},
+		{FileRange: entity.FileRange{Offset: 2, Size: 4}, Class: 1, Source: "other"},
+	}
+	want := ledgerByteOracle(12, claims, nil, true)
+	require.Len(t, want.Regions, 2, "a different boundary must split otherwise identical regions")
+	require.Equal(t, uint64(8), want.Regions[0].Size)
+	require.Equal(t, map[string]uint64{"a": 4}, want.MetadataSizes)
+	checkLedgerByteOracle(t, 12, claims, nil)
+	slices.Reverse(claims)
+	checkLedgerByteOracle(t, 12, claims, nil)
+}
+
+func TestFileLedgerIndependentRegionLists(t *testing.T) {
+	ledger := entity.NewFileLedger(2)
+	require.NoError(t, ledger.Add(entity.FileClaim{FileRange: entity.FileRange{Size: 2}, Class: 2, Owner: "r", Source: "read", Role: "reference"}))
+	require.NoError(t, ledger.Add(entity.FileClaim{FileRange: entity.FileRange{Size: 1}, Class: 2, Owner: "d", Source: "symbol"}))
+	regions := ledger.Finish(true).Regions
+	require.Len(t, regions, 2)
+	regions[0].Owners[0] = "edited"
+	regions[1].Owners[0] = "edited"
+	regions[0].Sources = append(regions[0].Sources, "extra")
+	regions[0].DefinitionOwners = append(regions[0].DefinitionOwners, "extra")
+	regions[0].Referrers = append(regions[0].Referrers, "extra")
+	require.Equal(t, []string{"d", "extra"}, regions[0].DefinitionOwners)
+	require.Equal(t, []string{"r", "extra"}, regions[0].Referrers)
+	require.Equal(t, []string{"edited"}, regions[0].Owners)
+	require.Equal(t, []string{"r"}, regions[1].Referrers)
+}
+
 func TestFileLedgerAtMaximumOffset(t *testing.T) {
 	ledger := entity.NewFileLedger(math.MaxUint64)
 	ledger.SetPackageGroups(map[string][]string{"same": {"", "same", "same"}})
@@ -382,5 +419,32 @@ func BenchmarkFileLedgerRealistic(b *testing.B) {
 			}
 			b.ReportMetric(claimCount, "claims/op")
 		})
+	}
+}
+
+// Many endpoints, but a single visible set of definitions and referrers.
+func BenchmarkFileLedgerHiddenBoundaries(b *testing.B) {
+	const size = 32 << 10
+	ledger := entity.NewFileLedger(size)
+	add := func(c entity.FileClaim) {
+		if err := ledger.Add(c); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for i := range 8 {
+		c := entity.FileClaim{FileRange: entity.FileRange{Size: size}, Class: 2, Owner: fmt.Sprint("pkg/", i), Source: "symbol"}
+		if i%2 == 0 {
+			c.Role = "reference"
+		}
+		add(c)
+	}
+	for i := uint64(0); i < size; i += 2 {
+		add(entity.FileClaim{FileRange: entity.FileRange{Offset: i, Size: 1}, Class: 2, Owner: "pkg/1", Source: "symbol", Metadata: true})
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if coverage := ledger.Finish(true); len(coverage.Regions) != 1 || coverage.MetadataSizes["pkg/1"] != size/2 {
+			b.Fatal("expected one visible region with partial metadata")
+		}
 	}
 }
