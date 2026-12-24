@@ -79,11 +79,7 @@ func InitSliceFacts(code []byte, pc uint64, arch string, calls map[uint64]string
 		return SliceFacts{}, false
 	}
 
-	t := &sliceTracker{
-		stack: stack, origins: make([]sliceOrigin, 1, 256),
-		words: make(map[uint64]sliceWord), scaled: make(map[uint32]bool),
-		accesses: make(map[SliceAccess]uint32), calls: make(map[SliceCall]struct{}),
-	}
+	t := newSliceTracker(stack)
 	for r := range t.regs {
 		t.regs[r] = t.value(sliceOrigin{kind: sliceEntry, reg: uint8(r)})
 	}
@@ -218,6 +214,7 @@ type sliceState struct {
 	guards   []sliceGuard
 	x, y     sliceValue // operands of the comparison that set the flags
 	compared bool
+	slots    []sliceSlot // saved registers, only tracked by sliceReader
 }
 
 type sliceWord struct {
@@ -242,6 +239,14 @@ type sliceTracker struct {
 type sliceIndexed struct {
 	access SliceAccess
 	index  uint32
+}
+
+func newSliceTracker(stack int) *sliceTracker {
+	return &sliceTracker{
+		stack: stack, origins: make([]sliceOrigin, 1, 256),
+		words: make(map[uint64]sliceWord), scaled: make(map[uint32]bool),
+		accesses: make(map[SliceAccess]uint32), calls: make(map[SliceCall]struct{}),
+	}
 }
 
 func (t *sliceTracker) value(o sliceOrigin) sliceValue {
@@ -428,6 +433,7 @@ func (s *sliceState) meet(o *sliceState) {
 		}
 	}
 	s.guards, s.compared = guards, false
+	s.slots = meetSlots(s.slots, o.slots)
 }
 
 // join enters a branch target. It reports whether a known path reaches it.

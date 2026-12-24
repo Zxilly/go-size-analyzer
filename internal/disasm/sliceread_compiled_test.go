@@ -27,6 +27,10 @@ var spans = []span{{1, 2}, {4, 5}, {8, 9}, {12, 15}}
 var ranged = []entry{{1, 2, 3}, {4, 5, 6}, {7, 8, 9}}
 var folded = []int32{1, 2, 3, 4, 5, 6, 7, 8}
 var other = []uint16{1, 2, 3, 4, 5}
+var spilled = []span{{1, 2}, {4, 5}, {8, 9}}
+var probed = []uint16{1, 3, 5, 7, 9}
+var changed = []span{{1, 2}, {4, 5}}
+var escaped = []span{{1, 2}, {4, 5}}
 var short = []uint16{1, 2, 3}
 
 //go:noinline
@@ -90,8 +94,68 @@ func readOther(p *uint16) (sum uint16) {
 	return sum + uint16(len(other))
 }
 
+//go:noinline
+func use(n int) int { return n + len(os.Args) }
+
+//go:noinline
+func swap(p *[]span) { *p = nil }
+
+// The header words are saved across the call and reloaded.
+//go:noinline
+func readSpilled(x int32) (sum int) {
+	for _, s := range spilled {
+		if s.lo > x {
+			break
+		}
+		sum += use(int(s.hi))
+	}
+	return sum
+}
+
+// The search probes the table, then calls. Both bounds survive the call too.
+//go:noinline
+func readProbed(x int) int {
+	lo, hi := 0, len(probed)
+	for lo < hi {
+		m := int(uint(lo+hi) >> 1)
+		if use(int(probed[m])) < x {
+			lo = m + 1
+		} else {
+			hi = m
+		}
+	}
+	return lo
+}
+
+// The saved table is a different one after the first iteration.
+//go:noinline
+func readChanged(n int) (sum int) {
+	t := changed
+	for i := 0; i < n; i++ {
+		if i < len(t) {
+			sum += use(int(t[i].hi))
+		}
+		t = make([]span, use(i))
+	}
+	return sum
+}
+
+// The callee changes the header words through a pointer.
+//go:noinline
+func readEscaped(n int) (sum int) {
+	t := escaped
+	for i := 0; i < n; i++ {
+		swap(&t)
+		if i < len(t) {
+			sum += use(int(t[i].hi))
+		}
+	}
+	return sum
+}
+
 func main() {
 	n := len(os.Args)
+	println(readSpilled(int32(n)), readProbed(n), readChanged(n), readEscaped(n))
 	println(readSearch(uint32(n)), readSpans(int32(n)), readRanged(n), readFolded(n), readOther(&other[n]))
 }
 `
@@ -109,6 +173,11 @@ func TestSliceReadCompiled(t *testing.T) {
 		"main.readRanged": {"main.ranged", 24},
 		"main.readFolded": {},
 		"main.readOther":  {},
+
+		"main.readSpilled": {"main.spilled", 8},
+		"main.readProbed":  {"main.probed", 2},
+		"main.readEscaped": {},
+		"main.readChanged": {},
 	}
 	for _, arch := range []string{"amd64", "arm64"} {
 		t.Run(arch, func(t *testing.T) {

@@ -59,14 +59,9 @@ func traceSliceReads(code []byte, pc uint64, arch string, calls map[uint64]strin
 		return nil
 	}
 	r.f = f
-	r.t = &sliceTracker{
-		stack: stack, origins: make([]sliceOrigin, 1, 256),
-		words: make(map[uint64]sliceWord), scaled: make(map[uint32]bool),
-		accesses: make(map[SliceAccess]uint32), calls: make(map[SliceCall]struct{}),
-	}
 	r.split()
 	r.order()
-	if !r.run() {
+	if !r.trace(stack) {
 		return nil
 	}
 	return r.references()
@@ -95,6 +90,8 @@ type sliceReader struct {
 	walk   int
 	rank   int           // of the block being visited
 	free   []*sliceState // storage of visited blocks, for reuse
+	loop   []int         // blocks that loopWrites visited last
+	spills *sliceSpills  // nil if no loop needs them
 }
 
 // split forms basic blocks. link already checked that branch targets are
@@ -169,7 +166,9 @@ func (r *sliceReader) order() {
 // loopWrites lists the registers that may change between two visits of head.
 // It walks back from every edge that closes a loop. Reaching the entry means
 // that head does not dominate the loop, so nothing known at head can be kept.
-func (r *sliceReader) loopWrites(head int) uint32 {
+// The second result reports whether head is the only way into the loop.
+func (r *sliceReader) loopWrites(head int) (uint32, bool) {
+	r.loop = r.loop[:0]
 	var writes uint32
 	var work []int
 	r.walk++
@@ -187,16 +186,17 @@ func (r *sliceReader) loopWrites(head int) uint32 {
 			continue
 		}
 		b.seen = r.walk
+		r.loop = append(r.loop, n)
 		writes |= b.writes
 		if n == head {
 			continue
 		}
 		if r.budget--; r.budget < 0 || b.rank == 0 {
-			return descriptorAll
+			return descriptorAll, false
 		}
 		work = append(work, b.preds...)
 	}
-	return writes
+	return writes, true
 }
 
 func (r *sliceReader) run() bool {
@@ -216,7 +216,7 @@ func (r *sliceReader) run() bool {
 		b.in = nil
 		loop := slices.ContainsFunc(b.preds, func(p int) bool { return r.blocks[p].rank >= b.rank })
 		if loop {
-			writes := r.loopWrites(n)
+			writes, closed := r.loopWrites(n)
 			if writes == descriptorAll {
 				t.guards = nil
 			}
@@ -224,6 +224,10 @@ func (r *sliceReader) run() bool {
 			t.forget(writes)
 			if writes != descriptorAll {
 				r.induce(n, writes, &before)
+			}
+			if r.spills != nil {
+				r.keepSlots(closed)
+				r.hold(n, writes, &before)
 			}
 		}
 		r.block(b)
@@ -286,7 +290,14 @@ func (r *sliceReader) block(b *sliceReadBlock) {
 				}
 				sliceReadPair(t, code)
 			}
-			step(t, code, r.pc+uint64(op.offset), op.writes)
+			if r.spills == nil {
+				step(t, code, r.pc+uint64(op.offset), op.writes)
+			} else {
+				frame := &r.spills.ops[i]
+				r.spill(frame)
+				step(t, code, r.pc+uint64(op.offset), op.writes)
+				r.reload(frame)
+			}
 			if r.arch == "arm64" {
 				shift.update(code, op.writes)
 			}
@@ -304,6 +315,9 @@ func (r *sliceReader) enter(n int, s sliceState) {
 	b := &r.blocks[n]
 	if b.rank <= r.rank {
 		r.advance(n, &s)
+		if r.spills != nil {
+			r.confirm(n, &s)
+		}
 		return
 	}
 	if b.in != nil {
