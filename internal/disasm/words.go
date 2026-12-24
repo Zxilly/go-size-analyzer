@@ -100,7 +100,8 @@ func (s *wordTracker) store(base int, offset int64, w trackedWord) {
 	}
 	w.age = s.clock
 	index := 0
-	for i, item := range s.stores {
+	for i := range s.stores {
+		item := &s.stores[i]
 		if item.base == base && item.offset == offset {
 			index = i
 			break
@@ -110,7 +111,13 @@ func (s *wordTracker) store(base int, offset int64, w trackedWord) {
 		}
 	}
 	s.stores[index] = memoryWord{base: base, offset: offset, word: w}
-	for _, item := range s.stores {
+	// An unknown write still kills the previous value at this address.
+	// Neither half of a valid pair can use it.
+	if w.kind == wordUnknown {
+		return
+	}
+	for i := range s.stores {
+		item := &s.stores[i]
 		if item.base != base || !s.valid(item.word) {
 			continue
 		}

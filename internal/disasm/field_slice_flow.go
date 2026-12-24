@@ -354,10 +354,11 @@ func (f *fieldFlow) join(b int) *fieldState {
 			from = append(from, f.blocks[p].out)
 		}
 	}
-	in := from[0].clone()
 	if len(from) == 1 {
-		return in
+		// exec clones the input before writing any register or slot.
+		return from[0]
 	}
+	in := from[0].clone()
 	values := make([]fieldValue, len(from))
 	for r := range in.regs {
 		for i, s := range from {

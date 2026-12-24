@@ -29,9 +29,7 @@ func (k *KnownInfo) attributeSymbolMetadata(ledger *entity.FileLedger, records [
 	}
 	_ = k.Deps.Trie.Walk(func(_ string, p *entity.Package) error {
 		for addr := range p.OwnAddressValues {
-			key := metadataTarget{addr.Addr, addr.Type}
-			owners, ok := wanted[key]
-			if !ok || (addr.Size == 0 && addr.Boundary != "address") || addr.Role == "reference" {
+			if (addr.Size == 0 && addr.Boundary != "address") || addr.Role == "reference" {
 				continue
 			}
 			var name string
@@ -41,6 +39,11 @@ func (k *KnownInfo) attributeSymbolMetadata(ledger *entity.FileLedger, records [
 				name = addr.Function.Name
 			} else {
 				// Per-function pclntab spans do not define native data symbols.
+				continue
+			}
+			key := metadataTarget{addr.Addr, addr.Type}
+			owners, ok := wanted[key]
+			if !ok {
 				continue
 			}
 			owner := metadataOwner{pkg: p.Name, name: name}

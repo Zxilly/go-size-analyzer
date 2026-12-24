@@ -238,7 +238,10 @@ func preferAddr(a, b *Addr) bool {
 // All visits evidence in deterministic order. The returned records retain
 // their individual sizes; a larger claim never widens a smaller one.
 func (a AddrSpace) All(yield func(*Addr) bool) {
-	if len(a) <= 1 {
+	if len(a) == 0 {
+		return
+	}
+	if len(a) == 1 {
 		for _, addr := range a {
 			if len(addr.evidence) == 0 {
 				yield(addr)
@@ -253,7 +256,11 @@ func (a AddrSpace) All(yield func(*Addr) bool) {
 		}
 		return
 	}
-	starts := make([]uint64, 0, len(a))
+	var small [8]uint64
+	starts := small[:0]
+	if len(a) > cap(starts) {
+		starts = make([]uint64, 0, len(a))
+	}
 	for start := range a {
 		starts = append(starts, start)
 	}
