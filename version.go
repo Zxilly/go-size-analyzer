@@ -17,7 +17,7 @@ const (
 
 const (
 	// StaticVersion when update this, also update the version string in workflow
-	StaticVersion = "2"
+	StaticVersion = "3"
 )
 
 var (

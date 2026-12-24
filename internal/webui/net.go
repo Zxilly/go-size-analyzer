@@ -24,8 +24,9 @@ const BaseURL = "https://github.com/Zxilly/go-size-analyzer/releases/download/ui
 	"/index.html"
 
 var (
-	downloadURL    = BaseURL
-	templateClient = &http.Client{Timeout: 30 * time.Second}
+	maxTemplateSize int64 = 32 << 20
+	downloadURL           = BaseURL
+	templateClient        = &http.Client{Timeout: 30 * time.Second}
 )
 
 func GetTemplate() string {
@@ -69,9 +70,13 @@ func download() (string, error) {
 		return "", fmt.Errorf("failed to download template: %s", resp.Status)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxTemplateSize+1))
 	if err != nil {
 		return "", err
+	}
+
+	if int64(len(body)) > maxTemplateSize {
+		return "", fmt.Errorf("downloaded template exceeds %d bytes", maxTemplateSize)
 	}
 
 	tmpl := string(body)

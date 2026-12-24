@@ -78,6 +78,41 @@ func TestDownloadTimeout(t *testing.T) {
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
+func TestDownloadTemplateSizeLimit(t *testing.T) {
+	templateServer(t)
+	limit := maxTemplateSize
+	t.Cleanup(func() { maxTemplateSize = limit })
+	maxTemplateSize = int64(len(testHTML)) - 1
+	got, err := LoadTemplate()
+	require.ErrorContains(t, err, "exceeds")
+	require.Empty(t, got)
+	path, err := getCacheFilePath()
+	require.NoError(t, err)
+	require.NoFileExists(t, path)
+
+	maxTemplateSize++
+	got, err = LoadTemplate()
+	require.NoError(t, err)
+	require.Equal(t, testHTML, got)
+}
+
+func TestLoadTemplateIgnoresPreviousVersion(t *testing.T) {
+	templateServer(t)
+	path, err := getCacheFilePath()
+	require.NoError(t, err)
+	dir := filepath.Dir(path)
+	old := filepath.Join(dir, "webui-v2.html")
+	require.NoError(t, os.WriteFile(old, []byte("old"+testHTML), 0o600))
+
+	got, err := LoadTemplate()
+	require.NoError(t, err)
+	require.Equal(t, testHTML, got)
+	data, err := os.ReadFile(filepath.Join(dir, "webui-v3.html"))
+	require.NoError(t, err)
+	require.Equal(t, testHTML, string(data))
+	require.Contains(t, BaseURL, "/ui-v3/")
+}
+
 func TestLoadTemplateRepairsCache(t *testing.T) {
 	url := templateServer(t)
 	path, err := getCacheFilePath()
