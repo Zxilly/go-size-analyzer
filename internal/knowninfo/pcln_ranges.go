@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 
 	"github.com/Zxilly/go-size-analyzer/internal/entity"
 )
@@ -331,19 +333,56 @@ func (k *KnownInfo) loadExactPclnRanges() error {
 	if err != nil {
 		return err
 	}
-	aux := &functionDataReader{p: p, read: k.Wrapper.ReadAddr, valid: k.Sects.IsData, limit: k.Size, base: md.GoFuncValue(), cache: map[functionDataKey][]entity.AddrPos{}}
+	workers := 1
+	// Older tables need GoRE's pointer resolver, which can seek on the
+	// underlying file. Newer tables only need relative offsets and ReadAt.
+	if p.version >= 118 {
+		workers = k.workers(4)
+	}
+	base := md.GoFuncValue()
+	newReader := func() *pclnSpans {
+		return k.pclnReader(*p, base, md.ResolvePointer)
+	}
+	// Most entries have just one owner. Store aliases separately so we
+	// don't need a slice allocation for every function.
+	owners := make(map[uint64]*entity.Function, len(entries))
+	aliases := make(map[uint64][]*entity.Function)
+	for fn := range k.Deps.Functions {
+		if owners[fn.Addr] == nil {
+			owners[fn.Addr] = fn
+		} else {
+			aliases[fn.Addr] = append(aliases[fn.Addr], fn)
+		}
+	}
+	if err := decodePclnEntries(entries, owners, aliases, workers, newReader); err != nil {
+		return err
+	}
+	pkg := k.getOrCreateVirtualPackage("runtime/pclntab", entity.PackageTypeGenerated)
+	k.attributeGeneratedData(pkg, "pclntab:header", p.base, p.header)
+	ftab := p.funcs
+	if p.version == 12 {
+		ftab = p.header
+	}
+	k.attributeGeneratedData(pkg, "pclntab:ftab-sentinel", p.base+ftab+p.count*2*p.field, p.field)
+	return nil
+}
+
+// Each reader shares the immutable table bytes but owns all three caches.
+func (k *KnownInfo) pclnReader(table pclnSpans, base uint64, resolve func(uint64, uint64) uint64) *pclnSpans {
+	p := &table
+	p.programs = make(map[uint32]pcProgram)
+	aux := &functionDataReader{p: p, read: k.Wrapper.ReadAddr, valid: k.Sects.IsData, limit: k.Size, base: base, cache: map[functionDataKey][]entity.AddrPos{}}
 	p.funcData = aux.ranges
 	mapSizes := map[uint64]uint64{}
 	p.stackMap = func(value, cell uint64) (entity.AddrPos, bool) {
 		var addr uint64
 		if p.version >= 118 {
-			base := md.GoFuncValue()
 			if value == 0xffffffff || base == 0 || value > ^uint64(0)-base {
 				return entity.AddrPos{}, false
 			}
 			addr = base + value
 		} else {
-			addr = md.ResolvePointer(value, cell)
+			addr = resolve(value, cell)
 		}
 		if addr == 0 {
 			return entity.AddrPos{}, false
@@ -367,38 +406,104 @@ func (k *KnownInfo) loadExactPclnRanges() error {
 		mapSizes[addr] = size
 		return entity.AddrPos{Addr: addr, Size: size, Type: entity.AddrTypeData}, true
 	}
-	functions := make(map[uint64][]*entity.Function, len(entries))
-	for fn := range k.Deps.Functions {
-		functions[fn.Addr] = append(functions[fn.Addr], fn)
+	return p
+}
+
+type pclnResult struct {
+	owner  *entity.Function
+	ranges []entity.AddrPos
+	sizes  entity.PclnSymbolSize
+	err    error
+}
+
+func (r *pclnResult) decode(p *pclnSpans, i int, owner *entity.Function) {
+	r.owner = owner
+	if owner != nil {
+		r.ranges, r.sizes, r.err = p.function(uint64(i), r.ranges[:0])
 	}
-	// SetPclnRanges takes a private copy. Reuse the temporary ranges across
-	// functions, never a slice owned by another function.
-	var scratch []entity.AddrPos
-	for i, entry := range entries {
-		owners := functions[entry]
-		if len(owners) == 0 {
-			continue
+}
+
+func (r *pclnResult) apply(aliases map[uint64][]*entity.Function) error {
+	if r.owner == nil {
+		return nil
+	}
+	if r.err != nil {
+		return fmt.Errorf("function %s metadata: %w", r.owner.FullName, r.err)
+	}
+	// SetPclnRanges takes a private copy so the next batch can reuse ranges.
+	set := func(fn *entity.Function) {
+		fn.PclnSize = r.sizes
+		if len(fn.PclnRanges) == 0 {
+			fn.SetPclnRanges(r.ranges)
+		} else {
+			fn.SetPclnRanges(append(fn.PclnRanges, r.ranges...))
 		}
-		ranges, sizes, err := p.function(uint64(i), scratch[:0])
-		if err != nil {
-			return fmt.Errorf("function %s metadata: %w", owners[0].FullName, err)
-		}
-		scratch = ranges
-		for _, fn := range owners {
-			fn.PclnSize = sizes
-			if len(fn.PclnRanges) == 0 {
-				fn.SetPclnRanges(ranges)
-			} else {
-				fn.SetPclnRanges(append(fn.PclnRanges, ranges...))
+	}
+	set(r.owner)
+	for _, fn := range aliases[r.owner.Addr] {
+		set(fn)
+	}
+	return nil
+}
+
+const pclnBatchSize = 128
+
+func decodePclnEntries(entries []uint64, owners map[uint64]*entity.Function, aliases map[uint64][]*entity.Function, limit int, newReader func() *pclnSpans) error {
+	// Amortize private caches and scheduling over at least four batches.
+	workers := min(limit, max(1, len(entries)/(4*pclnBatchSize)))
+	if workers == 1 {
+		p := newReader()
+		var row pclnResult
+		for i, entry := range entries {
+			row.decode(p, i, owners[entry])
+			if err := row.apply(aliases); err != nil {
+				return err
 			}
 		}
+		return nil
 	}
-	pkg := k.getOrCreateVirtualPackage("runtime/pclntab", entity.PackageTypeGenerated)
-	k.attributeGeneratedData(pkg, "pclntab:header", p.base, p.header)
-	ftab := p.funcs
-	if p.version == 12 {
-		ftab = p.header
+
+	// At most one uncommitted batch per reader. Only the caller writes
+	// functions, in table order, including repeated PCs and partial failures.
+	type batch struct {
+		wg     sync.WaitGroup
+		reader *pclnSpans
+		rows   [pclnBatchSize]pclnResult
 	}
-	k.attributeGeneratedData(pkg, "pclntab:ftab-sentinel", p.base+ftab+p.count*2*p.field, p.field)
+	slots := make([]batch, workers)
+	var stopped atomic.Bool
+	start := func(b *batch, first int) {
+		b.wg.Go(func() {
+			for j, entry := range entries[first:min(first+pclnBatchSize, len(entries))] {
+				if stopped.Load() {
+					return
+				}
+				b.rows[j].decode(b.reader, first+j, owners[entry])
+				if b.rows[j].err != nil {
+					return
+				}
+			}
+		})
+	}
+	for i := range slots {
+		slots[i].reader = newReader()
+		start(&slots[i], i*pclnBatchSize)
+	}
+	for first := 0; first < len(entries); first += pclnBatchSize {
+		b := &slots[first/pclnBatchSize%workers]
+		b.wg.Wait()
+		for j := range min(pclnBatchSize, len(entries)-first) {
+			if err := b.rows[j].apply(aliases); err != nil {
+				stopped.Store(true)
+				for i := range slots {
+					slots[i].wg.Wait()
+				}
+				return err
+			}
+		}
+		if next := first + workers*pclnBatchSize; next < len(entries) {
+			start(b, next)
+		}
+	}
 	return nil
 }
