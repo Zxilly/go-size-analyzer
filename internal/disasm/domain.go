@@ -49,6 +49,8 @@ type domainValue struct {
 	negative     bool
 }
 
+var domainBuffers opBuffer[domainOp]
+
 type domainFunc struct {
 	code []byte
 	pc   uint64
@@ -78,20 +80,23 @@ func scanDomainTables(code []byte, pc uint64, arch string, expand pointerTableFu
 		return nil
 	}
 	f := domainFunc{code: code, pc: pc, arch: arch}
+	var decode func([]domainOp, []byte) []domainOp
 	switch arch {
 	case "amd64":
 		if !domainCandidateX86(code) {
 			return nil
 		}
-		f.ops = domainFlowX86(code)
+		decode = domainFlowX86
 	case "arm64":
 		if !domainCandidateARM(code) {
 			return nil
 		}
-		f.ops = domainFlowARM(code)
+		decode = domainFlowARM
 	default:
 		return nil
 	}
+	buf := domainBuffers.get()
+	f.ops = decode(reserveOps(*buf, code), code)
 	f.link()
 	var refs []PossibleStr
 	var loads []uint64
@@ -115,6 +120,7 @@ func scanDomainTables(code []byte, pc uint64, arch string, expand pointerTableFu
 			refs = append(refs, ref)
 		}
 	}
+	domainBuffers.put(buf, f.ops)
 	if len(loads) != 0 {
 		for i, size := range tracePointerReads(code, pc, arch, loads) {
 			if size != 0 && loads[i] != 0 {

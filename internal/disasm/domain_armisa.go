@@ -36,8 +36,7 @@ func domainCandidateARM(code []byte) bool {
 	return false
 }
 
-func domainFlowARM(code []byte) []domainOp {
-	ops := make([]domainOp, 0, len(code)/4)
+func domainFlowARM(ops []domainOp, code []byte) []domainOp {
 	for off := 0; off+4 <= len(code); off += 4 {
 		ins := arrayLE.Uint32(code[off:])
 		op := domainOp{off: off}

@@ -45,8 +45,7 @@ func domainCandidateX86(code []byte) bool {
 	return false
 }
 
-func domainFlowX86(code []byte) []domainOp {
-	ops := make([]domainOp, 0, len(code)/4)
+func domainFlowX86(ops []domainOp, code []byte) []domainOp {
 	for off := 0; off < len(code); {
 		var inst x86asm.Inst
 		if !decodeX86(&inst, code[off:]) {

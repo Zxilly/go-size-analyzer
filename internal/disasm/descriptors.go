@@ -214,7 +214,7 @@ func (f *descriptorFlow) reset() {
 }
 
 func (f *descriptorFlow) release() {
-	if cap(f.ops) > 8192 {
+	if cap(f.ops) > maxPooledOps {
 		*f = descriptorFlow{}
 	}
 	descriptorBuffers.Put(f)

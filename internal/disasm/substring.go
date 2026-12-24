@@ -14,6 +14,8 @@ const (
 	substringClaims = 64        // slices whose pointer is still being followed
 )
 
+var substringBuffers opBuffer[substringOp]
+
 // SubstringReferences finds static byte sequences which are sliced at variable
 // offsets. For s[lo:hi] with a constant len(s) the compiler emits
 //
@@ -30,21 +32,23 @@ func SubstringReferences(code []byte, pc uint64, arch string, calls map[uint64]s
 	if len(calls) == 0 || len(code) < 16 || len(code) > substringCode || pc+uint64(len(code)) < pc {
 		return nil
 	}
-	var ops []substringOp
+	var decode func([]substringOp, []byte, uint64) []substringOp
 	switch arch {
 	case "amd64":
 		if !substringCandidateX86(code, pc, calls) {
 			return nil
 		}
-		ops = substringDecodeX86(code, pc)
+		decode = substringDecodeX86
 	case "arm64":
 		if !substringCandidateARM(code, pc, calls) {
 			return nil
 		}
-		ops = substringDecodeARM(code, pc)
+		decode = substringDecodeARM
 	default:
 		return nil
 	}
+	buf := substringBuffers.get()
+	ops := decode(reserveOps(*buf, code), code, pc)
 	var joins []uint64
 	// Slots at or above an address-taken local can be changed by an
 	// indirect store, even when the address was formed before the guard.
@@ -70,6 +74,7 @@ func SubstringReferences(code []byte, pc uint64, arch string, calls map[uint64]s
 		t.step(op)
 	}
 	t.reset()
+	substringBuffers.put(buf, ops)
 	return t.refs
 }
 

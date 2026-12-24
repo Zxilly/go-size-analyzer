@@ -11,6 +11,7 @@ func descriptorCandidateA64(code []byte, pc uint64, calls map[uint64]string) boo
 }
 
 func descriptorDecodeA64(f *descriptorFlow, code []byte, pc uint64) bool {
+	f.ops = reserveOps(f.ops, code)
 	if len(code)%4 != 0 || pc%4 != 0 {
 		return false
 	}

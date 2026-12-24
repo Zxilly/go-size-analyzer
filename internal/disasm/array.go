@@ -3,12 +3,11 @@ package disasm
 import (
 	"encoding/binary"
 	"strings"
-	"sync"
 )
 
 // Buffers contain no pointers or input bytes. Only keep ordinary-sized
 // functions between calls; one large init function must not pin its storage.
-var arrayBuffers sync.Pool
+var arrayBuffers opBuffer[arrayOp]
 
 // ArrayReferences finds the arrays read by compiler-generated map literal
 // loops, checked global slice indexing and checked fixed-size array indexing.
@@ -40,12 +39,8 @@ func scanArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]s
 	default:
 		return nil
 	}
-	buf, ok := arrayBuffers.Get().(*[]arrayOp)
-	if !ok {
-		buf = new([]arrayOp)
-		*buf = make([]arrayOp, 0, 256)
-	}
-	ops := decode((*buf)[:0], code, pc)
+	buf := arrayBuffers.get()
+	ops := decode(reserveOps(*buf, code), code, pc)
 	var refs []PossibleStr
 	joined := false
 	for i, op := range ops {
@@ -90,10 +85,7 @@ func scanArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]s
 			continue
 		}
 	}
-	if cap(ops) <= 8192 {
-		*buf = ops[:0]
-	}
-	arrayBuffers.Put(buf)
+	arrayBuffers.put(buf, ops)
 	return refs
 }
 

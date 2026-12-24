@@ -21,6 +21,7 @@ func descriptorCandidateX86(code []byte, pc uint64, calls map[uint64]string) boo
 }
 
 func descriptorDecodeX86(f *descriptorFlow, code []byte, pc uint64) bool {
+	f.ops = reserveOps(f.ops, code)
 	var inst x86asm.Inst
 	for start := pc; len(code) > 0; {
 		if !decodeX86(&inst, code) {

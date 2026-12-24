@@ -154,8 +154,8 @@ func FuzzSubstringReferences(f *testing.F) {
 			arch = "amd64"
 		}
 		// The decoders must also withstand input the prefilter rejects.
-		substringDecodeX86(code, substringPC)
-		substringDecodeARM(code, substringPC)
+		substringDecodeX86(nil, code, substringPC)
+		substringDecodeARM(nil, code, substringPC)
 		for _, ref := range SubstringReferences(code, substringPC, arch, map[uint64]string{substringHelp: "panicBounds"}) {
 			require.True(t, ref.Read && ref.Size > 0 && ref.Size <= substringSize && ref.Addr+ref.Size > ref.Addr)
 		}

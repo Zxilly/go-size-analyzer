@@ -44,8 +44,7 @@ func substringStubARM(code []byte, pc uint64) (callee uint64, size int) {
 	return 0, 0
 }
 
-func substringDecodeARM(code []byte, pc uint64) []substringOp {
-	ops := make([]substringOp, 0, len(code)/4)
+func substringDecodeARM(ops []substringOp, code []byte, pc uint64) []substringOp {
 	for ; len(code) >= 4; code, pc = code[4:], pc+4 {
 		ins := arrayLE.Uint32(code)
 		op := substringLowerARM(ins, pc)
