@@ -25,7 +25,9 @@ func recognizedSection(s *entity.Section) bool {
 
 func (k *KnownInfo) BuildFileCoverage(reader io.ReaderAt, sections []*entity.Section, details bool) (*entity.FileCoverage, error) {
 	ledger := entity.NewFileLedger(k.Size)
-	ledger.SetPackageGroups(k.packageGroups())
+	groups, claims := k.packageGroups()
+	ledger.SetPackageGroups(groups)
+	ledger.ReserveClaims(claims)
 	var mappings []entity.FileMapping
 	wasm, isWasm := k.Wrapper.(*wrapper.WasmWrapper)
 	for _, s := range sections {

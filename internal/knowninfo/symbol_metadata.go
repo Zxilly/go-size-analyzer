@@ -85,12 +85,14 @@ func (k *KnownInfo) attributeSymbolMetadata(ledger *entity.FileLedger, records [
 	return nil
 }
 
-func (k *KnownInfo) packageGroups() map[string][]string {
+func (k *KnownInfo) packageGroups() (map[string][]string, int) {
 	groups := make(map[string][]string)
+	claims := 0
 	var visit func(*entity.Package, []string)
 	visit = func(p *entity.Package, parents []string) {
 		ancestors := append(slices.Clone(parents), p.Name)
 		groups[p.Name] = ancestors
+		claims += p.AddressCountHint()
 		for _, sub := range p.SubPackages {
 			visit(sub, ancestors)
 		}
@@ -98,7 +100,7 @@ func (k *KnownInfo) packageGroups() map[string][]string {
 	for _, p := range k.Deps.TopPkgs {
 		visit(p, nil)
 	}
-	return groups
+	return groups, claims
 }
 
 // Package and section totals are projections of the same unique physical

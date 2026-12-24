@@ -103,6 +103,13 @@ func NewFileLedger(size uint64) *FileLedger {
 	}
 }
 
+// ReserveClaims avoids repeated copying of both endpoints as the ledger grows.
+func (l *FileLedger) ReserveClaims(count int) {
+	if count > 0 && count <= (int(^uint(0)>>1)-len(l.events))/2 {
+		l.events = slices.Grow(l.events, 2*count)
+	}
+}
+
 func (l *FileLedger) nameID(name string) int {
 	if id, ok := l.nameIDs[name]; ok {
 		return id

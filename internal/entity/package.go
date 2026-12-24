@@ -306,6 +306,17 @@ func (p *Package) OwnAddressValues(yield func(AddrValue) bool) {
 	})
 }
 
+// AddressCountHint estimates the number of file claims without sorting the
+// functions or walking individual evidence sets. Coincident starts and
+// adjacent ranges can change the final count.
+func (p *Package) AddressCountHint() int {
+	n := len(p.symbolAddrSpace)
+	for fn := range p.Functions {
+		n += len(fn.disasm) + len(fn.PclnRanges) + max(1, len(fn.Ranges), len(fn.codeEvidence))
+	}
+	return n
+}
+
 // Stored evidence already has stable addresses. Synthetic ranges are passed by
 // value so each public iterator can choose the representation its caller needs.
 func (p *Package) visitOwnAddresses(stored func(*Addr) bool, synthetic func(AddrPos, *Function, AddrSourceType) bool) {
