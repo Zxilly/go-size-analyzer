@@ -89,7 +89,7 @@ func substringLowerX86(inst *x86asm.Inst, next uint64) substringOp {
 		op := substringOp{kind: substringBranch, imm: next + uint64(int64(rel))}
 		switch inst.Op {
 		case x86asm.CALL:
-			op = substringOp{kind: substringReset}
+			op = substringOp{kind: substringReset, stack: compressedCall}
 		case x86asm.JMP:
 			op.kind = substringJump
 		case x86asm.JA:
@@ -195,5 +195,6 @@ func substringLowerX86(inst *x86asm.Inst, next uint64) substringOp {
 		}
 	default:
 	}
+	compressedStackX86(inst, &op)
 	return op
 }

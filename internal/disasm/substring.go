@@ -78,6 +78,8 @@ type substringOp struct {
 	cond           uint8
 	flags          bool // may change the condition flags
 	narrow         bool // the result is zero extended from at most 32 bits
+	stack          compressedOp
+	slot           int64 // offset from the stack pointer
 }
 
 const (
@@ -159,6 +161,7 @@ type substringValue struct {
 	kind      uint8
 	narrow    bool
 	num, sign substringLinear
+	array     compressedOffset // for substringOffset, if proven
 }
 
 type substringOrder struct{ lo, hi substringLinear }
@@ -190,6 +193,9 @@ type substringTrace struct {
 	lower      []substringOrder  // lo <= hi, established by slice checks
 	conditions []substringLinear // operands of ordinary conditional branches
 	claims     []substringClaim
+	slots      []compressedSlot
+	reloaded   substringLinear // low bound reloaded after a call
+	capacity   uint64
 }
 
 // reset forgets everything known on the current path and settles its claims.
@@ -200,6 +206,8 @@ func (t *substringTrace) reset() {
 		}
 	}
 	t.claims, t.lower, t.conditions = t.claims[:0], t.lower[:0], t.conditions[:0]
+	t.slots = t.slots[:0]
+	t.capacity = 0
 	t.size, t.compared, t.symbols = 0, false, 0
 	for i := range t.regs {
 		t.regs[i] = t.unknown(false)
@@ -226,12 +234,19 @@ func (t *substringTrace) step(op substringOp) {
 		t.conflict(t.regs[op.base])
 		t.conflict(t.regs[op.index])
 	}
+	if op.stack != compressedNone && t.stack(op) {
+		return
+	}
 	a, b := t.regs[op.src], t.regs[op.other]
 	v := t.unknown(op.narrow)
 	number := a.kind == substringNumber && b.kind == substringNumber
 	switch op.kind {
 	case substringReset, substringJump:
+		slots := t.slots
 		t.reset()
+		if op.stack == compressedCall {
+			t.slots = slots
+		}
 		return
 	case substringBranch:
 		t.branch(op)
@@ -265,11 +280,18 @@ func (t *substringTrace) step(op substringOp) {
 			v = substringValue{kind: substringMask, sign: a.num}
 		}
 	case substringAnd:
+		if op.scale > 1 {
+			scaled, ok := (substringLinear{}).plus(b.num, uint64(op.scale))
+			if !ok || b.kind != substringNumber || a.kind != substringMask {
+				break
+			}
+			b.num = scaled
+		}
 		if a.kind == substringMask {
 			a, b = b, a
 		}
 		if a.kind == substringNumber && b.kind == substringMask {
-			v = substringValue{kind: substringOffset, num: a.num, sign: b.sign}
+			v = substringValue{kind: substringOffset, num: a.num, sign: b.sign, array: t.offset(a.num, b.sign)}
 		}
 	case substringAndN:
 		if a.kind == substringMask {
@@ -277,7 +299,7 @@ func (t *substringTrace) step(op substringOp) {
 		}
 	case substringAndSign:
 		if number {
-			v = substringValue{kind: substringOffset, num: a.num, sign: b.num}
+			v = substringValue{kind: substringOffset, num: a.num, sign: b.num, array: t.offset(a.num, b.num)}
 		}
 	default:
 	}
@@ -297,6 +319,10 @@ func (t *substringTrace) add(a, b substringValue, op substringOp, fallback subst
 		plain := op.imm == 0 && op.scale <= 1
 		if plain && base == (substringValue{}) {
 			return offset // a register copy
+		}
+		if base.kind == substringStatic && op.imm == 0 && (op.scale <= 1 || b.kind == substringOffset) &&
+			t.array(offset.array, base.num.value, uint64(op.scale), op.pc) {
+			return fallback
 		}
 		if !plain || base.kind != substringStatic {
 			t.conflict(offset)

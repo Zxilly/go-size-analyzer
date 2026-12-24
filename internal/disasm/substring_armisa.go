@@ -70,6 +70,8 @@ func substringLowerARM(ins uint32, pc uint64) substringOp {
 	switch {
 	case ins&0xfc000000 == 0x14000000: // B
 		return substringOp{kind: substringJump, imm: pc + uint64(signExtend(ins&0x3ffffff, 26)*4)}
+	case ins&0xfc000000 == 0x94000000: // BL
+		return substringOp{kind: substringReset, stack: compressedCall}
 	case ins&0xff000010 == 0x54000000: // B.cond
 		op := substringOp{kind: substringBranch, imm: substringBranchARM(ins, pc)}
 		switch ins & 15 {
@@ -94,8 +96,8 @@ func substringLowerARM(ins uint32, pc uint64) substringOp {
 		return substringOp{kind: substringSub, dst: rd, src: rn, scale: 1, imm: immediate}
 	case ins&0xffe0fc00 == 0x8a80fc00: // AND with ASR $63
 		return substringOp{kind: substringAndSign, dst: rd, src: rn, other: rm}
-	case ins&0xffe0fc00 == 0x8a000000: // AND
-		return substringOp{kind: substringAnd, dst: rd, src: rn, other: rm}
+	case ins&0xffe00000 == 0x8a000000 && ins>>10&63 <= 6: // AND with LSL
+		return substringOp{kind: substringAnd, dst: rd, src: rn, other: rm, scale: 1 << (ins >> 10 & 63)}
 	case ins&0xfffffc00 == 0x937ffc00: // ASR $63
 		return substringOp{kind: substringSign, dst: rd, src: rn}
 	case ins&0x7f800000 == 0x52800000 && (ins>>31 == 1 || ins>>22&1 == 0): // MOVZ
@@ -131,5 +133,6 @@ func substringLowerARM(ins uint32, pc uint64) substringOp {
 			op.pair = in.base
 		}
 	}
+	compressedStackARM(ins, in, &op)
 	return op
 }

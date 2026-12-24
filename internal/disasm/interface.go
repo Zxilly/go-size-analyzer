@@ -148,7 +148,9 @@ func (e *Extractor) Extract(start, end uint64) []PossibleStr {
 	refs = append(refs, CopyReferences(code, start, e.goarch)...)
 	refs = append(refs, DescriptorReferences(code, start, e.goarch, e.runtimeCalls)...)
 	for _, ref := range SubstringReferences(code, start, e.goarch, e.runtimeCalls) {
-		ref.Check = CheckStringData
+		if !ref.Array {
+			ref.Check = CheckStringData
+		}
 		refs = append(refs, ref)
 	}
 	refs = append(refs, scanDomainTables(code, start, e.goarch, e.pointerTable)...)
