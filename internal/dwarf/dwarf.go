@@ -11,7 +11,7 @@ import (
 
 type Content struct {
 	Name string
-	Addr uint64
+	Addr uint64 // Resolved VM address, including inline fields such as embed.file.hash.
 	Size uint64
 	// InterfaceSlot marks a header to resolve with Go's runtime type table.
 	// The header itself is already covered by the containing variable.
@@ -27,6 +27,19 @@ func SizeForDWARFVar(
 	addr uint64,
 	readMemory MemoryReader,
 ) ([]Content, uint64, error) {
+	if d == nil || entry == nil {
+		return nil, 0, errors.New("missing DWARF data or entry")
+	}
+	if readMemory.Analysis == nil || readMemory.Analysis.data != d {
+		// Standalone callers need the same preflight as ReadAnalysisEntries.
+		kinds, err := ReadGoTypeKinds(d)
+		if err != nil {
+			return nil, 0, err
+		}
+		if readMemory.Kinds == nil {
+			readMemory.Kinds = kinds
+		}
+	}
 	sizeOffset, ok := entry.Val(dwarf.AttrType).(dwarf.Offset)
 	if !ok {
 		return nil, 0, errors.New("failed to get type offset")
@@ -37,15 +50,16 @@ func SizeForDWARFVar(
 		return nil, 0, err
 	}
 
-	if typ.Size() < 0 {
-		return nil, 0, errors.New("negative DWARF variable size")
+	size, ok := checkedTypeSize(typ, 0)
+	if !ok {
+		return nil, 0, errors.New("invalid DWARF variable size")
 	}
 	walker := typedDataWalker{memory: readMemory, references: map[dwarf.Type]bool{}}
 	walker.walk(typ, addr, "", 0)
 	if walker.err != nil {
-		return nil, uint64(typ.Size()), walker.err
+		return nil, uint64(size), walker.err
 	}
-	return walker.contents, uint64(typ.Size()), nil
+	return walker.contents, uint64(size), nil
 }
 
 var boolIgnores = [...]dwarf.Attr{
@@ -119,7 +133,7 @@ func EntryFileReader(cu *dwarf.Entry, d *dwarf.Data) func(entry *dwarf.Entry) st
 				slog.Warn(fmt.Sprintf("Failed to load DWARF function file as type unexpected %T: %s", fileIndexAny, EntryPrettyPrint(entry)))
 				return defaultName
 			}
-			if fileIndex < 0 || int(fileIndex) >= len(files) {
+			if fileIndex < 0 || fileIndex >= int64(len(files)) || files[fileIndex] == nil {
 				slog.Warn(fmt.Sprintf("Failed to load DWARF function file as index out of range %d: %s", fileIndex, EntryPrettyPrint(entry)))
 				return defaultName
 			}

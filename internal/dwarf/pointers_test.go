@@ -135,7 +135,7 @@ func TestTypedPointerAddressResolutionAndSharedScalar(t *testing.T) {
 	w := typedDataWalker{memory: memory, references: map[dwarf.Type]bool{}}
 	w.walk(root, 0x1000, "", 0)
 	require.NoError(t, w.err)
-	require.Equal(t, []Content{{Name: "[0].*", Addr: 0x20, Size: 1}}, w.contents)
+	require.Equal(t, []Content{{Name: "[0].*", Addr: 0x1020, Size: 1}}, w.contents)
 }
 
 func TestTypedPointerRejectsCyclicAndOverflowingArrayTypes(t *testing.T) {

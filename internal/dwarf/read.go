@@ -17,17 +17,27 @@ type MemoryReader struct {
 	ByteOrder binary.ByteOrder
 	Limit     uint64
 	Resolve   func(uint64) uint64
+	ResolveAt func(raw, slot uint64) uint64
+	Analysis  *AnalysisEntries
 	Kinds     map[dwarf.Type]int64
 	Valid     func(uint64, uint64) bool
 	// InterfaceWord opts into reporting Go interface slots of this word size.
 	InterfaceWord int
 }
 
-func (m MemoryReader) resolve(addr uint64) uint64 {
-	if m.Resolve != nil {
-		return m.Resolve(addr)
+// Resolve only at the point a pointer word is decoded from the file.
+// All consumers, including Content and Valid, use VM addresses.
+func (m MemoryReader) resolve(raw, slot uint64) uint64 {
+	if raw == 0 {
+		return 0
 	}
-	return addr
+	if m.ResolveAt != nil {
+		return m.ResolveAt(raw, slot)
+	}
+	if m.Resolve != nil {
+		return m.Resolve(raw)
+	}
+	return raw
 }
 
 func readUintTo64(data []byte, order binary.ByteOrder) (uint64, error) {
@@ -49,14 +59,14 @@ func checkHeader(typ *dwarf.StructType, fields ...fieldPattern) error {
 	if err := checkField(typ, fields...); err != nil {
 		return err
 	}
-	if typ.Size() < 0 {
+	if typ.ByteSize < 0 {
 		return errors.New("negative header size")
 	}
 	var end int64
 	var width int64
 	for i, field := range typ.Field {
-		size := field.Type.Size()
-		if size != 4 && size != 8 {
+		size, ok := checkedTypeSize(field.Type, 0)
+		if !ok || size != 4 && size != 8 {
 			return fmt.Errorf("field %d has unsupported width %d", i, size)
 		}
 		if i == 0 {
@@ -68,7 +78,7 @@ func checkHeader(typ *dwarf.StructType, fields ...fieldPattern) error {
 		if field.ByteOffset != int64(i)*width || field.BitSize != 0 || field.BitOffset != 0 {
 			return fmt.Errorf("field %d has unsupported Go header layout", i)
 		}
-		if field.ByteOffset < end || field.ByteOffset > typ.Size() || size > typ.Size()-field.ByteOffset {
+		if field.ByteOffset < end || field.ByteOffset > typ.ByteSize || size > typ.ByteSize-field.ByteOffset {
 			return fmt.Errorf("field %d lies outside header or overlaps another field", i)
 		}
 		end = field.ByteOffset + size
@@ -98,14 +108,14 @@ func (m MemoryReader) readExact(addr, size uint64) ([]byte, error) {
 
 func readHeader(typ *dwarf.StructType, addr uint64, m MemoryReader) ([]uint64, error) {
 	// Only the validated fields are needed, so ignore any trailing DWARF padding.
-	last := typ.Field[len(typ.Field)-1]
-	data, err := m.readExact(addr, uint64(last.ByteOffset+last.Type.Size()))
+	width, _ := checkedTypeSize(typ.Field[0].Type, 0) // validated by checkHeader
+	data, err := m.readExact(addr, uint64(int64(len(typ.Field))*width))
 	if err != nil {
 		return nil, err
 	}
 	values := make([]uint64, len(typ.Field))
 	for i, field := range typ.Field {
-		values[i], err = readUintTo64(data[field.ByteOffset:field.ByteOffset+field.Type.Size()], m.ByteOrder)
+		values[i], err = readUintTo64(data[field.ByteOffset:field.ByteOffset+width], m.ByteOrder)
 		if err != nil {
 			return nil, err
 		}
@@ -131,10 +141,11 @@ func readString(typ *dwarf.StructType, addr uint64, m MemoryReader) (dataAddr ui
 	if err != nil {
 		return 0, 0, err
 	}
-	length, err := signedLength(values[1], typ.Field[1].Type.Size())
+	length, err := signedLength(values[1], typ.Field[1].ByteOffset)
 	if err != nil {
 		return 0, 0, err
 	}
+	values[0] = m.resolve(values[0], addr)
 	if length > ^uint64(0)-values[0] {
 		return 0, 0, errors.New("string address range overflow")
 	}
@@ -152,18 +163,21 @@ func readSlice(typ *dwarf.StructType, addr uint64, m MemoryReader, memberTyp str
 	if err != nil {
 		return 0, 0, err
 	}
-	length, err := signedLength(values[1], typ.Field[1].Type.Size())
+	length, err := signedLength(values[1], typ.Field[1].ByteOffset)
 	if err != nil {
 		return 0, 0, err
 	}
-	capacity, err := signedLength(values[2], typ.Field[2].Type.Size())
+	capacity, err := signedLength(values[2], typ.Field[1].ByteOffset)
 	if err != nil {
 		return 0, 0, err
+	}
+	if length == 0 {
+		return 0, 0, nil
 	}
 	if length != capacity {
 		return 0, 0, fmt.Errorf("byte slice len(%d) != cap(%d)", length, capacity)
 	}
-	return values[0], length, nil
+	return m.resolve(values[0], addr), length, nil
 }
 
 func readEmbedFS(typ *dwarf.StructType, typAddr uint64, readMemory MemoryReader) ([]Content, error) {
@@ -173,7 +187,7 @@ func readEmbedFS(typ *dwarf.StructType, typAddr uint64, readMemory MemoryReader)
 	}
 
 	// read ptr
-	ptrSize := typ.Field[0].Type.Size()
+	ptrSize, _ := checkedTypeSize(typ.Field[0].Type, 0)
 	values, err := readHeader(typ, typAddr, readMemory)
 	if err != nil {
 		if errors.Is(err, wrapper.ErrAddrNotFound) {
@@ -184,7 +198,10 @@ func readEmbedFS(typ *dwarf.StructType, typAddr uint64, readMemory MemoryReader)
 		return nil, err
 	}
 
-	ptr := values[0]
+	ptr := readMemory.resolve(values[0], typAddr)
+	if ptr == 0 {
+		return nil, nil
+	}
 
 	filesPtrType, ok := typ.Field[0].Type.(*dwarf.PtrType)
 	if !ok {
@@ -195,17 +212,16 @@ func readEmbedFS(typ *dwarf.StructType, typAddr uint64, readMemory MemoryReader)
 		return nil, fmt.Errorf("unexpected type: %T", filesPtrType.Type)
 	}
 
-	filesAddr, filesLen, err := readSlice(filesType, readMemory.resolve(ptr), readMemory, "*embed.file")
+	filesAddr, filesLen, err := readSlice(filesType, ptr, readMemory, "*embed.file")
 	if err != nil {
 		return nil, err
 	}
 
-	if filesLen == 0 {
-		// embed.FS contains no file? I'm not sure
+	if filesLen == 0 || filesAddr == 0 {
 		return nil, nil
 	}
 
-	if filesType.Field[0].Type.Size() != ptrSize {
+	if filesType.Field[1].ByteOffset != ptrSize {
 		return nil, errors.New("embed.FS file pointer width differs from header width")
 	}
 
@@ -227,7 +243,6 @@ func readEmbedFS(typ *dwarf.StructType, typAddr uint64, readMemory MemoryReader)
 	if overflow != 0 {
 		return nil, fmt.Errorf("embed.FS files length overflow: %d entries of %d bytes", filesLen, fileStructSize)
 	}
-	filesAddr = readMemory.resolve(filesAddr)
 	data, err := readMemory.readExact(filesAddr, readSize)
 	if err != nil {
 		return nil, err
@@ -250,7 +265,15 @@ func readEmbedFS(typ *dwarf.StructType, typAddr uint64, readMemory MemoryReader)
 		if err != nil {
 			return nil, err
 		}
-		nameData, err := readMemory.readExact(readMemory.resolve(nameAddr), nameLen)
+		if nameLen == 0 {
+			continue
+		}
+		slot := filesAddr + uint64(offset)
+		nameAddr = readMemory.resolve(nameAddr, slot)
+		if nameAddr == 0 {
+			continue
+		}
+		nameData, err := readMemory.readExact(nameAddr, nameLen)
 		if err != nil {
 			return nil, err
 		}
@@ -269,6 +292,7 @@ func readEmbedFS(typ *dwarf.StructType, typAddr uint64, readMemory MemoryReader)
 		if err != nil {
 			return nil, err
 		}
+		dataAddr = readMemory.resolve(dataAddr, slot+uint64(ptrSize*2))
 		if dataLen > ^uint64(0)-dataAddr {
 			return nil, errors.New("embed.FS data address range overflow")
 		}

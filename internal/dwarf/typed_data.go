@@ -16,6 +16,8 @@ import (
 type typedDataWalker struct {
 	memory     MemoryReader
 	references map[dwarf.Type]bool
+	checking   map[dwarf.Type]bool
+	truncated  int
 	contents   []Content
 	visited    int
 	err        error
@@ -35,7 +37,18 @@ func ReadGoTypeKinds(d *dwarf.Data) (map[dwarf.Type]int64, error) {
 }
 
 func scanGoTypeKinds(d *dwarf.Data, visit func(*dwarf.Entry)) (map[dwarf.Type]int64, error) {
+	if d == nil {
+		return nil, errors.New("missing DWARF data")
+	}
 	kinds := map[dwarf.Type]int64{}
+	type kindEntry struct {
+		off  dwarf.Offset
+		kind int64
+	}
+	var pending []kindEntry
+	// debug/dwarf resolves typedef sizes (and zero-length array fields)
+	// inside Data.Type, before we can inspect the returned Go types.
+	edges := make(map[dwarf.Offset]dwarf.Offset)
 	r := d.Reader()
 	for {
 		e, err := r.Next()
@@ -48,16 +61,61 @@ func scanGoTypeKinds(d *dwarf.Data, visit func(*dwarf.Entry)) (map[dwarf.Type]in
 		if visit != nil {
 			visit(e)
 		}
+		switch e.Tag {
+		case dwarf.TagTypedef, dwarf.TagConstType, dwarf.TagVolatileType, dwarf.TagRestrictType, dwarf.TagArrayType:
+			if next, ok := e.Val(dwarf.AttrType).(dwarf.Offset); ok {
+				edges[e.Offset] = next
+			}
+		}
 		kind, ok := e.Val(dwarf.Attr(0x2900)).(int64)
-		if !ok || (kind < 18 || kind > 24) && kind != 26 {
+		if ok && kind >= 17 && kind <= 26 {
+			pending = append(pending, kindEntry{e.Offset, kind})
+		}
+	}
+	for off := range edges {
+		for depth := 0; ; depth++ {
+			next, ok := edges[off]
+			if !ok {
+				break
+			}
+			if depth >= maxTypeDepth {
+				return nil, fmt.Errorf("cyclic or too deep DWARF type at %#x", off)
+			}
+			off = next
+		}
+	}
+	// Record explicit kinds before filling gaps on typedef/qualifier
+	// chains. A named alias must not overwrite an explicit underlying kind.
+	var aliases []dwarf.Type
+	for _, item := range pending {
+		t, err := d.Type(item.off)
+		if err != nil || t == nil {
 			continue
 		}
-		t, err := d.Type(e.Offset)
-		if err == nil {
-			kinds[t] = kind
-			if base := underlying(t); base != nil {
-				kinds[base] = kind
+		kinds[t] = item.kind
+		switch t.(type) {
+		case *dwarf.TypedefType, *dwarf.QualType:
+			aliases = append(aliases, t)
+		}
+	}
+	for _, t := range aliases {
+		kind := kinds[t]
+		for range maxTypeDepth {
+			switch v := t.(type) {
+			case *dwarf.TypedefType:
+				t = v.Type
+			case *dwarf.QualType:
+				t = v.Type
+			default:
+				t = nil
 			}
+			if t == nil {
+				break
+			}
+			if _, ok := kinds[t]; ok {
+				break
+			}
+			kinds[t] = kind
 		}
 	}
 	return kinds, nil
@@ -72,7 +130,7 @@ func (w *typedDataWalker) isSlice(t *dwarf.StructType) bool {
 }
 
 func underlying(t dwarf.Type) dwarf.Type {
-	for range 32 {
+	for range maxTypeDepth {
 		switch v := t.(type) {
 		case *dwarf.TypedefType:
 			t = v.Type
@@ -86,7 +144,8 @@ func underlying(t dwarf.Type) dwarf.Type {
 }
 
 func (w *typedDataWalker) hasReferences(t dwarf.Type, depth int) bool {
-	if t == nil || depth >= 32 {
+	if t == nil || depth >= maxTypeDepth {
+		w.truncated++
 		return false
 	}
 	if value, ok := w.references[t]; ok {
@@ -95,7 +154,18 @@ func (w *typedDataWalker) hasReferences(t dwarf.Type, depth int) bool {
 	if w.runtimeManaged(t) {
 		return w.isInterfaceSlot(t)
 	}
-	w.references[t] = false
+	// An in-progress or depth-limited branch cannot prove absence of
+	// references. Only cache a negative result from a complete search.
+	if w.checking == nil {
+		w.checking = map[dwarf.Type]bool{}
+	}
+	if w.checking[t] {
+		w.truncated++
+		return false
+	}
+	w.checking[t] = true
+	defer delete(w.checking, t)
+	before := w.truncated
 	result := false
 	switch typ := underlying(t).(type) {
 	case *dwarf.PtrType:
@@ -104,19 +174,27 @@ func (w *typedDataWalker) hasReferences(t dwarf.Type, depth int) bool {
 		if typ.Incomplete || typ.Kind == "union" {
 			return false
 		}
-		result = w.isString(typ) || typ.StructName == "embed.FS" || w.isSlice(typ)
+		header := w.isString(typ) || typ.StructName == "embed.FS" || w.isSlice(typ)
+		result = header
+		missing := -1
 		for i, field := range typ.Field {
 			if field == nil || field.Type == nil {
-				w.err = fmt.Errorf("field %d has no type", i)
-				return false
+				missing = i
+				continue
 			}
 			result = result || w.hasReferences(field.Type, depth+1)
+		}
+		if missing >= 0 && depth == 0 && (header || !result) {
+			w.err = fmt.Errorf("field %d has no type", missing)
+			return false
 		}
 	case *dwarf.ArrayType:
 		result = w.hasReferences(typ.Type, depth+1)
 	default:
 	}
-	w.references[t] = result
+	if result || w.truncated == before {
+		w.references[t] = result
+	}
 	return result
 }
 
@@ -126,7 +204,7 @@ func (w *typedDataWalker) isInterfaceSlot(t dwarf.Type) bool {
 		return false
 	}
 	typ, ok := underlying(t).(*dwarf.StructType)
-	if !ok || typ.Incomplete || typ.Kind == "union" || typ.Size() != int64(2*width) {
+	if !ok || typ.Incomplete || typ.Kind == "union" || typ.ByteSize != int64(2*width) {
 		return false
 	}
 	return w.memory.Kinds[t] == 20 || w.memory.Kinds[typ] == 20 ||
@@ -147,7 +225,7 @@ func (w *typedDataWalker) runtimeManaged(t dwarf.Type) bool {
 }
 
 func (w *typedDataWalker) pointerTarget(t *dwarf.PtrType) dwarf.Type {
-	if t == nil || t.Type == nil || (t.Size() != 4 && t.Size() != 8) || w.runtimeManaged(t.Type) {
+	if t == nil || t.Type == nil || (t.ByteSize != 4 && t.ByteSize != 8) || w.runtimeManaged(t.Type) {
 		return nil
 	}
 	target := underlying(t.Type)
@@ -164,35 +242,12 @@ func (w *typedDataWalker) pointerTarget(t *dwarf.PtrType) dwarf.Type {
 	return target
 }
 
-// ArrayType.Size recursively multiplies signed lengths without overflow or
-// cycle checks. Validate newly followed targets before asking it for a size.
-func checkedTypeSize(t dwarf.Type, depth int) (int64, bool) {
-	if depth >= 32 || t == nil {
-		return 0, false
-	}
-	t = underlying(t)
-	if t == nil {
-		return 0, false
-	}
-	if array, ok := t.(*dwarf.ArrayType); ok {
-		if array.Count < 0 {
-			return 0, false
-		}
-		size, valid := checkedTypeSize(array.Type, depth+1)
-		if !valid || size < 0 || size != 0 && array.Count > math.MaxInt64/size {
-			return 0, false
-		}
-		return array.Count * size, true
-	}
-	return t.Size(), t.Size() >= 0
-}
-
 func (w *typedDataWalker) pointer(t *dwarf.PtrType, addr uint64, prefix string, depth int) {
 	target := w.pointerTarget(t)
 	if target == nil {
 		return
 	}
-	data, err := w.memory.readExact(addr, uint64(t.Size()))
+	data, err := w.memory.readExact(addr, uint64(t.ByteSize))
 	if err != nil {
 		return
 	} // BSS and unavailable static pointer fields add no evidence.
@@ -200,13 +255,14 @@ func (w *typedDataWalker) pointer(t *dwarf.PtrType, addr uint64, prefix string, 
 	if err != nil || pointer == 0 {
 		return
 	}
-	resolved := w.memory.resolve(pointer)
+	resolved := w.memory.resolve(pointer, addr)
 	key := typedObject{addr: resolved, typ: target}
 	if w.objects[key] || w.targets[key] {
 		return
 	}
 	checkpoint := len(w.contents)
-	if !w.add(prefix, "*", pointer, uint64(target.Size())) {
+	size, ok := checkedTypeSize(target, 0)
+	if !ok || !w.add(prefix, "*", resolved, uint64(size)) {
 		return
 	}
 	if w.targets == nil {
@@ -233,15 +289,14 @@ func (w *typedDataWalker) add(prefix, name string, addr, size uint64) bool {
 	if size == 0 || addr == 0 {
 		return false
 	}
-	resolved := w.memory.resolve(addr)
-	if size > ^uint64(0)-resolved || (w.memory.Limit != 0 && size > w.memory.Limit) {
+	if size > ^uint64(0)-addr || (w.memory.Limit != 0 && size > w.memory.Limit) {
 		return false
 	}
 	if w.memory.Valid != nil {
-		if !w.memory.Valid(resolved, size) {
+		if !w.memory.Valid(addr, size) {
 			return false
 		}
-	} else if _, err := w.memory.readExact(resolved, size); err != nil {
+	} else if _, err := w.memory.readExact(addr, size); err != nil {
 		return false
 	}
 	w.contents = append(w.contents, Content{Name: joinContent(prefix, name), Addr: addr, Size: size})
@@ -249,7 +304,7 @@ func (w *typedDataWalker) add(prefix, name string, addr, size uint64) bool {
 }
 
 func (w *typedDataWalker) walk(t dwarf.Type, addr uint64, prefix string, depth int) {
-	if w.err != nil || depth >= 32 || w.visited >= 8192 {
+	if w.err != nil || depth >= maxTypeDepth || w.visited >= 8192 {
 		return
 	}
 	if !w.hasReferences(t, 0) || w.err != nil {
@@ -270,7 +325,7 @@ func (w *typedDataWalker) walk(t dwarf.Type, addr uint64, prefix string, depth i
 	case *dwarf.StructType:
 		switch {
 		case w.isInterfaceSlot(t):
-			w.contents = append(w.contents, Content{Addr: addr, Size: uint64(typ.Size()), InterfaceSlot: true})
+			w.contents = append(w.contents, Content{Addr: addr, Size: uint64(typ.ByteSize), InterfaceSlot: true})
 		case w.isString(typ):
 			pointer, size, err := readString(typ, addr, w.memory)
 			if err != nil {
@@ -291,25 +346,36 @@ func (w *typedDataWalker) walk(t dwarf.Type, addr uint64, prefix string, depth i
 			w.slice(typ, addr, prefix, depth)
 		default:
 			for _, field := range typ.Field {
-				if field == nil || field.ByteOffset < 0 || field.BitSize != 0 || field.Type == nil || field.Type.Size() < 0 || field.ByteOffset > typ.Size() || field.Type.Size() > typ.Size()-field.ByteOffset || uint64(field.ByteOffset) > ^uint64(0)-addr {
+				if field == nil || field.ByteOffset < 0 || field.BitSize != 0 || field.ByteOffset > typ.ByteSize || uint64(field.ByteOffset) > ^uint64(0)-addr {
 					continue
 				}
-				w.walk(field.Type, addr+uint64(field.ByteOffset), joinContent(prefix, field.Name), depth+1)
+				size, ok := checkedTypeSize(field.Type, 0)
+				if !ok || size > typ.ByteSize-field.ByteOffset {
+					continue
+				}
+				w.walkChild(field.Type, addr+uint64(field.ByteOffset), joinContent(prefix, field.Name), depth+1)
 			}
 		}
 	case *dwarf.ArrayType:
-		if typ.Count <= 0 || typ.Type == nil || typ.Type.Size() <= 0 || (typ.StrideBitSize != 0 && typ.StrideBitSize != typ.Type.Size()*8) {
+		size, ok := checkedTypeSize(typ, 0)
+		if !ok || size <= 0 || uint64(size) > ^uint64(0)-addr {
 			return
 		}
-		stride := uint64(typ.Type.Size())
-		if uint64(typ.Count) > ^uint64(0)/stride || uint64(typ.Count)*stride > ^uint64(0)-addr {
+		stride := uint64(size / typ.Count)
+		if typ.StrideBitSize != 0 && (stride > math.MaxInt64/8 || typ.StrideBitSize != int64(stride*8)) {
 			return
 		}
-		for i := int64(0); i < typ.Count && w.visited < 8192 && w.err == nil; i++ {
-			w.walk(typ.Type, addr+uint64(i)*stride, fmt.Sprintf("%s[%d]", prefix, i), depth+1)
+		for i := int64(0); i < min(typ.Count, 8192) && w.visited < 8192; i++ {
+			w.walkChild(typ.Type, addr+uint64(i)*stride, fmt.Sprintf("%s[%d]", prefix, i), depth+1)
 		}
 	default:
 	}
+}
+
+// A malformed nested header invalidates that field alone.
+func (w *typedDataWalker) walkChild(t dwarf.Type, addr uint64, prefix string, depth int) {
+	w.walk(t, addr, prefix, depth)
+	w.err = nil
 }
 
 func (w *typedDataWalker) slice(t *dwarf.StructType, addr uint64, prefix string, depth int) {
@@ -317,16 +383,17 @@ func (w *typedDataWalker) slice(t *dwarf.StructType, addr uint64, prefix string,
 		w.err = errors.New("slice header has no array field")
 		return
 	}
-	if err := checkHeader(t, fieldPattern{"array", t.Field[0].Type.String()}, fieldPattern{"len", "int"}, fieldPattern{"cap", "int"}); err != nil {
+	if err := checkHeader(t, fieldPattern{"array", safeTypeString(t.Field[0].Type)}, fieldPattern{"len", "int"}, fieldPattern{"cap", "int"}); err != nil {
 		w.err = err
 		return
 	}
 	array, ok := underlying(t.Field[0].Type).(*dwarf.PtrType)
-	if !ok || array.Type == nil || array.Type.Size() < 0 {
+	if !ok || array.Type == nil {
 		w.err = errors.New("slice array field has no valid element type")
 		return
 	}
-	if array.Type.Size() == 0 {
+	elemSize, ok := checkedTypeSize(array.Type, 0)
+	if !ok || elemSize == 0 {
 		return
 	}
 	values, err := readHeader(t, addr, w.memory)
@@ -337,27 +404,26 @@ func (w *typedDataWalker) slice(t *dwarf.StructType, addr uint64, prefix string,
 		w.err = err
 		return
 	}
-	length, err := signedLength(values[1], t.Field[1].Type.Size())
+	length, err := signedLength(values[1], array.ByteSize)
 	if err != nil {
 		w.err = err
 		return
 	}
-	capacity, err := signedLength(values[2], t.Field[2].Type.Size())
+	capacity, err := signedLength(values[2], array.ByteSize)
 	if err != nil {
 		w.err = err
 		return
 	}
-	stride := uint64(array.Type.Size())
+	stride := uint64(elemSize)
 	if capacity < length || capacity > ^uint64(0)/stride {
 		w.err = errors.New("invalid slice length or capacity")
 		return
 	}
-	pointer := values[0]
-	if !w.add(prefix, "[]"+array.Type.String(), pointer, capacity*stride) || !w.hasReferences(array.Type, 0) {
+	base := w.memory.resolve(values[0], addr)
+	if !w.add(prefix, "[]"+safeTypeString(array.Type), base, capacity*stride) || !w.hasReferences(array.Type, 0) {
 		return
 	}
-	base := w.memory.resolve(pointer)
-	for i := uint64(0); i < length && w.visited < 8192 && w.err == nil; i++ {
-		w.walk(array.Type, base+i*stride, fmt.Sprintf("%s[%d]", prefix, i), depth+1)
+	for i := uint64(0); i < min(length, 8192) && w.visited < 8192; i++ {
+		w.walkChild(array.Type, base+i*stride, fmt.Sprintf("%s[%d]", prefix, i), depth+1)
 	}
 }

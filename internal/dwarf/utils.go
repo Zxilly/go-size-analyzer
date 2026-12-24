@@ -27,8 +27,8 @@ func checkField(typ *dwarf.StructType, fields ...fieldPattern) error {
 			return fmt.Errorf("field %d name is %s, expect %s", i, typ.Field[i].Name, field.name)
 		}
 
-		if typ.Field[i].Type.String() != field.typ {
-			return fmt.Errorf("field %d type is %s, expect %s", i, typ.Field[i].Type.String(), field.typ)
+		if name := safeTypeString(typ.Field[i].Type); name != field.typ {
+			return fmt.Errorf("field %d type is %s, expect %s", i, name, field.typ)
 		}
 	}
 

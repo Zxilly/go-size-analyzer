@@ -13,6 +13,7 @@ type CompileUnitEntries struct {
 // CanReplay is false when the original reader must handle unusual structure or
 // sibling offsets. Kinds remains complete even when replay is unavailable.
 type AnalysisEntries struct {
+	data      *dwarf.Data
 	Kinds     map[dwarf.Type]int64
 	Units     []CompileUnitEntries
 	CanReplay bool
@@ -30,7 +31,7 @@ func ReadAnalysisEntries(d *dwarf.Data) (*AnalysisEntries, error) {
 	if collector.depth != 0 {
 		collector.fallback()
 	}
-	return &AnalysisEntries{Kinds: kinds, Units: collector.units, CanReplay: !collector.legacy}, nil
+	return &AnalysisEntries{data: d, Kinds: kinds, Units: collector.units, CanReplay: !collector.legacy}, nil
 }
 
 type entryCollector struct {

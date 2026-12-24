@@ -87,7 +87,7 @@ func TestTypedAggregateMalformedFieldsReturnError(t *testing.T) {
 	}
 }
 
-func TestTypedAggregatePropagatesNestedHeaderErrors(t *testing.T) {
+func TestTypedAggregateBoundsMalformedNestedHeaders(t *testing.T) {
 	malformed := stringLayout(3, 6, 3)
 	aggregate := &dwarf.StructType{CommonType: dwarf.CommonType{ByteSize: 6}, Field: []*dwarf.StructField{{Name: "Text", Type: malformed}}}
 	array := &dwarf.ArrayType{Type: aggregate, Count: 10000}
@@ -100,9 +100,9 @@ func TestTypedAggregatePropagatesNestedHeaderErrors(t *testing.T) {
 		},
 	}}
 	require.NotPanics(t, func() { w.walk(array, 4096, "", 0) })
-	require.ErrorContains(t, w.err, "unsupported width")
+	require.NoError(t, w.err)
 	require.Empty(t, w.contents)
-	require.Equal(t, 3, w.visited, "stop after the first malformed array element")
+	require.Equal(t, 8192, w.visited, "malformed elements still count against the traversal limit")
 	require.Zero(t, reads)
 }
 
