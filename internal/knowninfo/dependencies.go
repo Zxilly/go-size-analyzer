@@ -209,12 +209,12 @@ func (k *KnownInfo) LoadPackages(f *gore.GoFile, isWasm bool) error {
 	}
 
 	// GoRE initializes its packages once from the in-memory PCLN table.
-	// Only GetTypes reads sections here. Join before DWARF, symbols or
+	// Only type decoding reads sections here. Join before DWARF, symbols or
 	// other file reads and keep all attribution on the calling goroutine.
 	if !isWasm && len(pclntab.Funcs) >= 1024 && k.workers(2) > 1 {
 		var wg sync.WaitGroup
 		input := &typeInput{}
-		wg.Go(func() { input.types, input.err = f.GetTypes() })
+		wg.Go(func() { *input = k.prepareTypeInput(f) })
 		defer func() {
 			wg.Wait()
 			k.preparedTypes = input
