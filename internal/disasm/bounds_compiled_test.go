@@ -25,6 +25,7 @@ const boundsProgram = `package main
 import "os"
 
 type pair struct{ a, b uint64 }
+type triple struct{ a, b, c uint16 }
 
 var (
 	bytes  = [40]byte{1}
@@ -40,7 +41,11 @@ var (
 	keys   = [235]uint16{2: 17}
 	values = [235]uint32{3: 21}
 	longer = [422]byte{0: 13, 330: 32}
+	triples = [901]triple{1: {10,22,39}}
 )
+
+//go:noinline
+func readTriple(i uint16) triple { return triples[i] }
 
 //go:noinline
 func linked(i int) uint32 { return values[i]+uint32(keys[i])+uint32(longer[i]) }
@@ -102,6 +107,7 @@ func main() {
 	readPairs(&p, i)
 	println(search(uint32(i)))
 	println(linked(i))
+	println(readTriple(uint16(i)).a)
 	println(readBytes(i), readWords(i), readQuads(i), readFloats(i), readTexts(i), p.a, readBoth(i), readStack(i), readField(i))
 }
 `
@@ -174,6 +180,7 @@ func TestCompilerFixedArrays(t *testing.T) {
 		"main.readTexts":  {"main.texts", 960},
 		"main.readPairs":  {"main.pairs", 976},
 		"main.search":     {"main.ranges", 4104},
+		"main.readTriple": {"main.triples", 5406},
 	}
 	reject := []string{"main.readBoth", "main.readStack", "main.readField"}
 	for _, target := range []struct{ goos, mode string }{{"linux", "exe"}, {"linux", "pie"}, {"windows", "pie"}, {"darwin", "pie"}} {

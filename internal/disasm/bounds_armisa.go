@@ -1,5 +1,20 @@
 package disasm
 
+// The compiler may repeat a zero extension after the guard, folding a
+// shift into the second copy. Require identical source and bit width.
+func boundsScaledIndexARM(code []byte, pc uint64, cmp arrayOp, at uint64, in boundsInst) boundsInst {
+	if cmp.pc-pc < 4 || at != cmp.pc+8 || at-pc+4 > uint64(len(code)) {
+		return in
+	}
+	before := arrayLE.Uint32(code[cmp.pc-pc-4:])
+	after := arrayLE.Uint32(code[at-pc:])
+	if before&0xffff0000 != 0xd3400000 || uint8(before&31)+1 != cmp.base ||
+		after&0xffc0ffe0 != before&0xffc0ffe0 || after>>16&63 < 58 || after>>10&63 > 31 {
+		return in
+	}
+	return boundsInst{kind: boundsShift, dst: in.dst, src: cmp.base, scale: 1 << (64 - after>>16&63)}
+}
+
 func boundsDecodeARM(ins uint32, pc uint64) boundsInst {
 	reg := func(shift uint) uint8 { return (uint8(ins>>shift&31) + 1) & 31 }
 	rd, rn, rm := reg(0), reg(5), reg(16)

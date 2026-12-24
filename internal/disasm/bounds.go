@@ -30,6 +30,7 @@ const (
 	boundsOffset               // dst = src + imm
 	boundsAdd                  // dst = src + other*scale + imm
 	boundsShift                // dst = src * scale
+	boundsSub                  // dst = src - other*scale
 )
 
 // boundsValue is a static address, a multiple of the checked index, or their
@@ -37,6 +38,7 @@ const (
 type boundsValue struct {
 	addr, stride uint64
 	mixed        bool
+	negative     uint8 // magnitude of a negated index, usable only by SUB
 }
 
 func (v boundsValue) tracked() bool { return v != boundsValue{} }
@@ -74,6 +76,16 @@ func boundsArray(ops []arrayOp, i int, code []byte, pc uint64, arch string) (Pos
 			return t.result(count)
 		}
 		inst, size := boundsDecode(code[at-pc:], at, arch)
+		if arch == "arm64" && inst.kind == boundsOther && (t.regs[inst.other].negative != 0 ||
+			inst.src == inst.other && t.regs[inst.src].stride == 1) {
+			word := arrayLE.Uint32(code[at-pc:])
+			if word&0xffe00000 == 0xcb000000 && word>>10&63 <= 6 {
+				inst.kind, inst.scale = boundsSub, 1<<(word>>10&63)
+			}
+		}
+		if arch == "arm64" && n == 0 && i > 0 && !ops[i].join && ops[i].kind == arrayCmpN {
+			inst = boundsScaledIndexARM(code, pc, ops[i], at, inst)
+		}
 		if inst.kind == boundsReject || !t.step(inst) {
 			return PossibleStr{}, false
 		}
@@ -154,6 +166,9 @@ func (t *boundsTrace) step(in boundsInst) bool {
 		return false
 	}
 	a, b := t.regs[in.src], t.regs[in.other]
+	if in.kind != boundsSub && (a.negative != 0 || b.negative != 0) {
+		return false
+	}
 	var v boundsValue
 	switch in.kind {
 	case boundsMove:
@@ -178,6 +193,16 @@ func (t *boundsTrace) step(in boundsInst) bool {
 			v.mixed = true
 		} else {
 			v.stride *= uint64(in.scale)
+		}
+	case boundsSub:
+		// Go 1.25 forms 6*i as -(i - 4*i)*2 on arm64.
+		switch {
+		case a == (boundsValue{stride: 1}) && a == b && in.scale > 1:
+			v = boundsValue{negative: in.scale - 1}
+		case a.addr != 0 && a == (boundsValue{addr: a.addr}) && b.negative != 0:
+			v = boundsValue{addr: a.addr, stride: uint64(b.negative) * uint64(in.scale)}
+		default:
+			return false
 		}
 	case boundsOther:
 		if c := t.regs[in.third]; a.tracked() || b.tracked() || c.tracked() {
@@ -216,6 +241,9 @@ func boundsSum(a, b boundsValue, scale uint8) boundsValue {
 // access reports whether a memory operand is compatible with a single table.
 func (t *boundsTrace) access(in boundsInst) bool {
 	v := t.regs[in.base]
+	if v.negative != 0 || t.regs[in.index].negative != 0 {
+		return false
+	}
 	if in.index != 0 {
 		v = boundsSum(v, t.regs[in.index], in.times)
 	}
@@ -238,7 +266,7 @@ func (t *boundsTrace) access(in boundsInst) bool {
 		t.base, t.stride = v.addr, v.stride
 	}
 	switch v.stride {
-	case 1, 2, 4, 8, 16:
+	case 1, 2, 3, 4, 6, 8, 12, 16, 24:
 	default:
 		return false
 	}
