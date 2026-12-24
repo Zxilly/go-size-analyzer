@@ -121,7 +121,10 @@ func extractArm64WithCalls(code []byte, pc uint64, calls barrierCalls, mem nativ
 			if w.kind != wordUnknown {
 				w.value += 8
 			}
-			s.set(int((bits>>10)&31), w)
+			second := int((bits >> 10) & 31)
+			s.set(second, w)
+			// Both destinations must be updated before looking for pairs.
+			s.registerPairs(arm64ABI[:], second)
 		case bits&0xffc00000 == 0xad400000: // LDP Qt1, Qt2: static aggregate copy
 			base := s.get(rn)
 			if base.kind == wordAddress {
@@ -156,7 +159,7 @@ func extractArm64WithCalls(code []byte, pc uint64, calls barrierCalls, mem nativ
 		// Encoding 31 is XZR for these writes, but SP for memory bases.
 		// Never carry a discarded XZR value into a later SP-relative load.
 		s.regs[31] = trackedWord{}
-		s.registers(arm64ABI[:])
+		s.registerPairs(arm64ABI[:], rd)
 		code = code[4:]
 		pc += 4
 	}

@@ -81,9 +81,20 @@ func (s *wordTracker) pair(ptr, length trackedWord) {
 	}
 }
 
-func (s *wordTracker) registers(abi []int) {
-	for i := 1; i < len(abi); i++ {
-		s.pair(s.get(abi[i-1]), s.get(abi[i]))
+// Only the two ABI pairs touching a newly written register can be new.
+func (s *wordTracker) registerPairs(abi []int, i int) {
+	if i < 0 || i >= len(abi) {
+		return
+	}
+	word := s.regs[abi[i]]
+	if word.kind == wordUnknown || word.age != s.clock {
+		return
+	}
+	if i > 0 {
+		s.pair(s.get(abi[i-1]), word)
+	}
+	if i+1 < len(abi) {
+		s.pair(word, s.get(abi[i+1]))
 	}
 }
 

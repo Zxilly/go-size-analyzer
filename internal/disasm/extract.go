@@ -3,8 +3,18 @@ package disasm
 import "golang.org/x/arch/x86/x86asm"
 
 var (
-	extractFuncs = map[string]extractorFunc{"amd64": extractAmd64, "arm64": extractArm64}
-	amd64ABI     = [...]int{0, 3, 1, 7, 6, 8, 9, 10, 11}
+	extractFuncs  = map[string]extractorFunc{"amd64": extractAmd64, "arm64": extractArm64}
+	amd64ABI      = [...]int{0, 3, 1, 7, 6, 8, 9, 10, 11}
+	amd64Position = func() [16]int {
+		var positions [16]int
+		for i := range positions {
+			positions[i] = -1
+		}
+		for i, reg := range amd64ABI {
+			positions[reg] = i
+		}
+		return positions
+	}()
 )
 
 func x86Register(arg x86asm.Arg) int {
@@ -96,7 +106,9 @@ func extractAmd64WithCalls(code []byte, pc uint64, calls barrierCalls, mem nativ
 				}
 			}
 			s.set(dst, w)
-			s.registers(amd64ABI[:])
+			if dst >= 0 && w.kind != wordUnknown {
+				s.registerPairs(amd64ABI[:], amd64Position[dst])
+			}
 		case x86asm.MOV:
 			switch src := inst.Args[1].(type) {
 			case x86asm.Imm:
@@ -118,7 +130,9 @@ func extractAmd64WithCalls(code []byte, pc uint64, calls barrierCalls, mem nativ
 					}
 				}
 				s.set(dst, w)
-				s.registers(amd64ABI[:])
+				if w.kind != wordUnknown {
+					s.registerPairs(amd64ABI[:], amd64Position[dst])
+				}
 			} else if mem, ok := inst.Args[0].(x86asm.Mem); ok && inst.DataSize == 64 && mem.Index == 0 {
 				if barrierEnd <= pc || mem.Base != x86asm.R11 {
 					s.store(x86Register(mem.Base), mem.Disp, w)
