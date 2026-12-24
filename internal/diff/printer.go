@@ -53,6 +53,13 @@ func diffDisplayName(name string) string {
 	return name
 }
 
+func packageAndName(pkg, name string) string {
+	if pkg == "" {
+		return name
+	}
+	return pkg + "\n" + name
+}
+
 func text(r *diffResult, writer io.Writer) error {
 	slog.Info("Printing text diff report")
 
@@ -112,9 +119,9 @@ func text(r *diffResult, writer io.Writer) error {
 		for _, function := range r.Functions {
 			name := function.FullName
 			if name == "" {
-				name = displayFunction(commonFunction{Name: function.Name, Receiver: function.Receiver})
+				name = functionKey{name: function.Name, receiver: function.Receiver}.identity()
 			}
-			functions.AppendRow(table.Row{function.Package + "\n" + name, function.ChangeType, metricString(function.CodeSize), metricString(function.PclnBytes), metricString(function.ReferencedBytes)})
+			functions.AppendRow(table.Row{packageAndName(function.Package, name), function.ChangeType, metricString(function.CodeSize), metricString(function.PclnBytes), metricString(function.ReferencedBytes)})
 		}
 		output.WriteString("\n" + functions.Render() + "\n")
 	}
@@ -124,7 +131,7 @@ func text(r *diffResult, writer io.Writer) error {
 		symbols.SetTitle("Symbol changes (reported ranges can overlap)")
 		symbols.AppendHeader(table.Row{"Package / Symbol", "Type", "Change", "Range size old -> new (delta)"})
 		for _, symbol := range r.Symbols {
-			symbols.AppendRow(table.Row{symbol.Package + "\n" + symbol.Name, symbol.Type, symbol.ChangeType, metricString(symbol.Size)})
+			symbols.AppendRow(table.Row{packageAndName(symbol.Package, symbol.Name), symbol.Type, symbol.ChangeType, metricString(symbol.Size)})
 		}
 		output.WriteString("\n" + symbols.Render() + "\n")
 	}

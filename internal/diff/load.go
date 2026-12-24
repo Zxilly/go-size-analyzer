@@ -32,6 +32,9 @@ func formatAnalyzer(analyzers []string) string {
 }
 
 func Diff(writer io.Writer, options Options) error {
+	if err := printer.ValidateJSONIndent(options.Indent); err != nil {
+		return err
+	}
 	oldResult, err := autoLoadFile(options.OldTarget, options.Options)
 	if err != nil {
 		return err

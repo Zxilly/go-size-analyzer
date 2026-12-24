@@ -15,6 +15,12 @@ import (
 	"github.com/Zxilly/go-size-analyzer/internal/test"
 )
 
+func TestDiffRejectsInvalidIndentBeforeOpeningInputs(t *testing.T) {
+	for _, n := range []int{-1, printer.MaxJSONIndent + 1} {
+		require.ErrorContains(t, Diff(io.Discard, Options{Format: "json", Indent: &n}), "--indent")
+	}
+}
+
 func TestDiffAPIRetainsFunctionChangesAndJSONIndent(t *testing.T) {
 	dir := t.TempDir()
 	oldPath, newPath := filepath.Join(dir, "old.json"), filepath.Join(dir, "new.json")

@@ -28,10 +28,11 @@ type commonPackage struct {
 }
 
 type commonSymbol struct {
-	Name string  `json:"name"`
-	Type string  `json:"type"`
-	Addr *uint64 `json:"addr,omitempty"`
-	Size *uint64 `json:"size,omitempty"`
+	Boundary string  `json:"boundary,omitempty"`
+	Name     string  `json:"name"`
+	Type     string  `json:"type"`
+	Addr     *uint64 `json:"addr,omitempty"`
+	Size     *uint64 `json:"size,omitempty"`
 }
 
 type commonFile struct {
@@ -99,7 +100,7 @@ func fromPackage(p *entity.Package) commonPackage {
 	c := commonPackage{Name: p.Name, Size: int64(p.Size), Files: &files, Symbols: &symbols, SubPackages: make(map[string]commonPackage, len(p.SubPackages))}
 	for i, s := range p.Symbols {
 		addr, size := s.Addr, s.Size
-		symbols[i] = commonSymbol{Name: s.Name, Type: s.Type, Addr: &addr, Size: &size}
+		symbols[i] = commonSymbol{Name: s.Name, Type: s.Type, Addr: &addr, Size: &size, Boundary: s.Boundary}
 	}
 	for i, file := range p.Files {
 		functions := make([]commonFunction, len(file.Functions))

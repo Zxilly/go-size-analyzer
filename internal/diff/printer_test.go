@@ -2,11 +2,29 @@ package diff
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestTextNamesWithoutPackageShareChangeRow(t *testing.T) {
+	r := &diffResult{
+		Functions: []diffFunction{{Name: "Read", Receiver: "Box", ChangeType: changeTypeAdd}},
+		Symbols:   []diffSymbol{{Name: "asset", Type: "data", ChangeType: changeTypeRemove}},
+	}
+	var buf bytes.Buffer
+	require.NoError(t, text(r, &buf))
+	for name, change := range map[string]string{"Box.Read": "add", "asset": "remove"} {
+		require.Contains(t, buf.String(), name)
+		for line := range strings.Lines(buf.String()) {
+			if strings.Contains(line, name) {
+				require.Contains(t, line, change)
+			}
+		}
+	}
+}
 
 func TestDiffStringChangeTypeChangeReturnsPercentage(t *testing.T) {
 	b := Base{From: 100, To: 150, ChangeType: changeTypeChange}
