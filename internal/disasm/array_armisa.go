@@ -1,7 +1,7 @@
 package disasm
 
 func arrayCandidateARM(code []byte, pc uint64, calls map[uint64]string) bool {
-	var paired, bounds, fixed bool
+	var paired, bounds, fixed, word bool
 	guard := -1 // latest B.HS following a 64-bit comparison
 	table := -1 // latest ADRP
 	for i := 0; i+4 <= len(code); i += 4 {
@@ -18,6 +18,10 @@ func arrayCandidateARM(code []byte, pc uint64, calls map[uint64]string) bool {
 		}
 		if ins&0xff00001f == 0x54000002 && i >= 4 {
 			cmp := arrayLE.Uint32(code[i-4:])
+			if cmp&0xff80001f == 0x7100001f {
+				word = true
+				guard = i
+			}
 			if cmp&0xff80001f == 0xf100001f || cmp&0xffe0fc1f == 0xeb00001f {
 				guard = i
 				fixed = fixed || table >= 0 && i-table <= 4*(baseWindow+2)
@@ -28,7 +32,7 @@ func arrayCandidateARM(code []byte, pc uint64, calls map[uint64]string) bool {
 			fixed = fixed || guard >= 0 && i-guard <= 4*boundsWindow
 		}
 	}
-	return bounds && (paired || fixed)
+	return bounds && (paired || fixed) || word && fixed
 }
 
 func arrayDecodeARM(ops []arrayOp, code []byte, pc uint64) []arrayOp {
@@ -68,6 +72,8 @@ func arrayDecodeARM(ops []arrayOp, code []byte, pc uint64) []arrayOp {
 		case ins&0xff80001f == 0xf100001f: // CMP immediate
 			op.kind = arrayCmpN
 			op.addr = uint64(ins>>10&4095) << (ins >> 22 & 1 * 12)
+		case ins&0xffc0001f == 0x7100001f: // CMPW immediate
+			op.kind, op.addr = arrayCmpWord, uint64(ins>>10&4095)
 		case ins&0x7f800000 == 0x52800000: // MOVZ
 			op.kind = arrayConst
 			op.addr = uint64(ins>>5&0xffff) << (ins >> 21 & 3 * 16)

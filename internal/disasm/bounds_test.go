@@ -38,6 +38,25 @@ func boundsX86(t *testing.T, body string, pad int, call uint64) []byte {
 
 const boundsLEA = "488d0d00100000 " // LEAQ table(SB),CX
 
+func TestWordGuard(t *testing.T) {
+	// MOVZX (AX),AX; CMPW AX,$1330; JAE end; LEAQ table,CX; MOVZX (CX)(AX),AX
+	code, err := hex.DecodeString("0fb700663d3205730b488d0d001000000fb60401c3")
+	require.NoError(t, err)
+	require.Equal(t, []PossibleStr{{Addr: 0x1010, Size: 1330, Array: true}}, boundsRefs(code, "amd64"))
+	for name, change := range map[string][2]byte{
+		"signed":           {7, 0x7d},
+		"source changed":   {2, 0x08},
+		"byte load":        {1, 0xb6},
+		"unrelated index":  {19, 0x11},
+		"branch into read": {8, 7},
+		"outside function": {8, 60},
+	} {
+		bad := append([]byte(nil), code...)
+		bad[change[0]] = change[1]
+		require.Empty(t, boundsRefs(bad, "amd64"), name)
+	}
+}
+
 func TestBoundsX86(t *testing.T) {
 	// LEAQ is the first instruction of the body unless a prefix precedes it.
 	for name, test := range map[string]struct {

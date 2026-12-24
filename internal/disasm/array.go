@@ -57,8 +57,8 @@ func ArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]strin
 			if ref, ok := sliceArray(ops, i, calls); ok {
 				refs = append(refs, ref)
 			}
-		case arrayCmpN, arrayCmp:
-			if i+2 >= len(ops) || !indexGuard(ops, ops[i+1], calls) {
+		case arrayCmpN, arrayCmp, arrayCmpWord:
+			if i+2 >= len(ops) || op.kind != arrayCmpWord && !indexGuard(ops, ops[i+1], calls) {
 				continue
 			}
 			if !joined {
@@ -66,6 +66,9 @@ func ArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]strin
 				joined = true
 			}
 			ref, ok := boundsArray(ops, i, code, pc, arch)
+			if op.kind == arrayCmpWord && !ok {
+				continue
+			}
 			if !ok {
 				ref, ok = boundsArrayBase(ops, i, code, pc, arch)
 			}
@@ -118,6 +121,7 @@ const (
 	arrayRestore
 	arrayInc
 	arrayConst
+	arrayCmpWord
 )
 
 func mapAssign(name string) bool { return strings.HasPrefix(name, "mapassign") }

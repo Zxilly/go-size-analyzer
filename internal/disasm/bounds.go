@@ -44,6 +44,8 @@ type boundsValue struct {
 func (v boundsValue) tracked() bool { return v != boundsValue{} }
 
 type boundsTrace struct {
+	word         bool   // unsigned guard on a zero-extended uint16 load
+	align        uint64 // largest aligned field load
 	pc           uint64 // first indexed load, for the inlining table
 	regs         [32]boundsValue
 	base, stride uint64 // the table indexed by the checked register
@@ -59,10 +61,21 @@ type boundsTrace struct {
 // the block. The caller has verified the panic call and marked the joins.
 func boundsArray(ops []arrayOp, i int, code []byte, pc uint64, arch string) (PossibleStr, bool) {
 	count, ok := boundsLimit(ops, i)
-	if !ok || ops[i+1].kind != arrayHS || count < 2 || count > boundsCount || ops[i].base == 0 || ops[i+1].join {
+	if !ok || ops[i+1].kind != arrayHS || count < 2 || count > boundsCount || ops[i].base == 0 || ops[i].base >= 32 || ops[i+1].join {
 		return PossibleStr{}, false
 	}
 	var t boundsTrace
+	if ops[i].kind == arrayCmpWord {
+		if i == 0 || ops[i].join || count > 65535 || ops[i+1].addr <= ops[i+2].pc || ops[i+1].addr-pc >= uint64(len(code)) {
+			return PossibleStr{}, false
+		}
+		source := wordIndex(ops, i, code, pc, arch)
+		if source == 0 {
+			return PossibleStr{}, false
+		}
+		t.word = true
+		t.regs[source].stride = 1
+	}
 	t.regs[ops[i].base].stride = 1
 	at := ops[i+2].pc
 	for next, n := i+2, 0; n < boundsWindow; n++ {
@@ -85,6 +98,9 @@ func boundsArray(ops []arrayOp, i int, code []byte, pc uint64, arch string) (Pos
 		}
 		if arch == "arm64" && n == 0 && i > 0 && !ops[i].join && ops[i].kind == arrayCmpN {
 			inst = boundsScaledIndexARM(code, pc, ops[i], at, inst)
+		}
+		if arch == "arm64" && n == 0 && t.word && arrayLE.Uint32(code[at-pc:])&0xfffffc00 == 0xd37f3c00 {
+			inst.kind, inst.scale = boundsShift, 2 // UBFIZ $1, Rn, $16
 		}
 		if inst.kind == boundsReject || !t.step(inst) {
 			return PossibleStr{}, false
@@ -127,7 +143,7 @@ func boundsDecode(code []byte, pc uint64, arch string) (boundsInst, int) {
 // constant is in a register set earlier in the same straight-line code.
 func boundsLimit(ops []arrayOp, i int) (uint64, bool) {
 	cmp := ops[i]
-	if cmp.kind == arrayCmpN {
+	if cmp.kind == arrayCmpN || cmp.kind == arrayCmpWord {
 		return cmp.addr, true
 	}
 	if cmp.kind != arrayCmp || cmp.index == 0 {
@@ -152,6 +168,16 @@ func boundsLimit(ops []arrayOp, i int) (uint64, bool) {
 }
 
 func (t *boundsTrace) result(count uint64) (PossibleStr, bool) {
+	if t.word && t.align > 1 && t.stride%t.align == 0 && t.base%t.align == 0 {
+		// A final incomplete alignment unit after contiguous fields is
+		// tail padding in the Go record.
+		for n := uint64(1); n < t.align; n++ {
+			if t.mask == uint64(1)<<(t.stride-n)-1 {
+				t.mask = uint64(1)<<t.stride - 1
+				break
+			}
+		}
+	}
 	size := count * t.stride
 	ok := t.base != 0 && t.mask == uint64(1)<<t.stride-1 && (t.foreign == 0 || t.foreign == t.base) &&
 		size <= boundsSize && t.base+size > t.base
@@ -274,6 +300,9 @@ func (t *boundsTrace) access(in boundsInst) bool {
 		return false
 	}
 	if in.load {
+		if in.disp%int64(in.width) == 0 {
+			t.align = max(t.align, uint64(in.width))
+		}
 		t.mask |= (uint64(1)<<in.width - 1) << uint64(in.disp)
 	}
 	return true

@@ -26,6 +26,7 @@ import "os"
 
 type pair struct{ a, b uint64 }
 type triple struct{ a, b, c uint16 }
+type entry struct{ a, b uint16; tag byte }
 
 var (
 	bytes  = [40]byte{1}
@@ -42,7 +43,17 @@ var (
 	values = [235]uint32{3: 21}
 	longer = [422]byte{0: 13, 330: 32}
 	triples = [901]triple{1: {10,22,39}}
+	entries = [1330]entry{1: {1,2,3}}
 )
+
+//go:noinline
+func lookup(k *uint16) int {
+	if i := *k; i < 1330 {
+		x := entries[i]
+		return int(x.a)+int(x.b)+int(x.tag)
+	}
+	return 0
+}
 
 //go:noinline
 func readTriple(i uint16) triple { return triples[i] }
@@ -108,6 +119,8 @@ func main() {
 	println(search(uint32(i)))
 	println(linked(i))
 	println(readTriple(uint16(i)).a)
+	k := uint16(i)
+	println(lookup(&k))
 	println(readBytes(i), readWords(i), readQuads(i), readFloats(i), readTexts(i), p.a, readBoth(i), readStack(i), readField(i))
 }
 `
@@ -181,6 +194,7 @@ func TestCompilerFixedArrays(t *testing.T) {
 		"main.readPairs":  {"main.pairs", 976},
 		"main.search":     {"main.ranges", 4104},
 		"main.readTriple": {"main.triples", 5406},
+		"main.lookup":     {"main.entries", 7980},
 	}
 	reject := []string{"main.readBoth", "main.readStack", "main.readField"}
 	for _, target := range []struct{ goos, mode string }{{"linux", "exe"}, {"linux", "pie"}, {"windows", "pie"}, {"darwin", "pie"}} {

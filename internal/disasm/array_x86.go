@@ -30,7 +30,7 @@ func arrayCandidateX86(code []byte, pc uint64, calls map[uint64]string) bool {
 		hasBounds = hasBounds || isBoundsCall(name)
 	}
 	if !hasBounds {
-		return false
+		return wordGuardX86(code)
 	}
 	// Look for MOVQ global(SB),reg followed by a second MOVQ or a
 	// comparison. Allow alignment NOPs (cmd/internal/obj/x86.fillnop)
@@ -47,7 +47,35 @@ func arrayCandidateX86(code []byte, pc uint64, calls map[uint64]string) bool {
 			return true
 		}
 	}
-	return boundsCandidateX86(code) || arrayBaseCandidateX86(code)
+	return boundsCandidateX86(code) || arrayBaseCandidateX86(code) || wordGuardX86(code)
+}
+
+// Look for CMPW reg, imm16 followed by JAE. Only the full decoder checks
+// the preceding load and instruction boundaries.
+func wordGuardX86(code []byte) bool {
+	for len(code) >= 6 {
+		i := bytes.IndexByte(code, 0x66)
+		if i < 0 || len(code)-i < 6 {
+			return false
+		}
+		code = code[i+1:]
+		rest := code
+		if rest[0]&0xf0 == 0x40 {
+			rest = rest[1:]
+		}
+		switch {
+		case rest[0] == 0x81 && rest[1]&0xf8 == 0xf8:
+			rest = rest[4:]
+		case rest[0] == 0x3d:
+			rest = rest[3:]
+		default:
+			continue
+		}
+		if len(rest) >= 2 && (rest[0] == 0x73 || rest[0] == 0x0f && rest[1] == 0x83) {
+			return true
+		}
+	}
+	return false
 }
 
 func arrayDecodeX86(ops []arrayOp, code []byte, pc uint64) []arrayOp {
@@ -89,6 +117,9 @@ func arrayDecodeX86(ops []arrayOp, code []byte, pc uint64) []arrayOp {
 			}
 		case x86asm.CMP:
 			op.base = op.dst
+			if inst.DataSize == 16 && isImm {
+				op.kind, op.addr, op.base = arrayCmpWord, uint64(imm), boundsRegX86(dst)
+			}
 			if inst.DataSize == 64 {
 				if isImm {
 					op.kind = arrayCmpN
