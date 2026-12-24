@@ -130,6 +130,27 @@ func TestJumpReferencesRejects(t *testing.T) {
 	}
 }
 
+func TestJumpReferencesRejectsGuardBypassJRCXZ(t *testing.T) {
+	s := jumpSamples()[0]
+	// Start two bytes earlier to keep the LEAQ and return targets in place.
+	code := append([]byte{0xe3, 0x06}, s.code...) // JRCXZ to LEAQ
+	require.Empty(t, JumpReferences(code, jumpTestCode-2, s.arch, jumpReader(s.targets), nil))
+	code[1] = 0 // Both paths now pass through CMPQ and JA.
+	require.Equal(t, []PossibleStr{{Addr: jumpTestTable, Size: 24, Jump: true}},
+		JumpReferences(code, jumpTestCode-2, s.arch, jumpReader(s.targets), nil))
+}
+
+func TestArm64JumpSignedGuard(t *testing.T) {
+	s := jumpSamples()[1]
+	binary.LittleEndian.PutUint32(s.code[4:], 0x540000ac) // B.GT 5(PC) permits negative X0.
+	require.Empty(t, JumpReferences(s.code, jumpTestCode, s.arch, jumpReader(s.targets), nil))
+
+	// A preceding LDRB clears the sign bit of X0 at the comparison.
+	code := append(descA64{0x38626820}.bytes(), s.code...)
+	require.Equal(t, []PossibleStr{{Addr: jumpTestTable, Size: 24, Jump: true}},
+		JumpReferences(code, jumpTestCode-4, s.arch, jumpReader(s.targets), nil))
+}
+
 func TestSeparateJumpTables(t *testing.T) {
 	first := PossibleStr{Addr: 0x2000, Size: 64, Jump: true}
 	second := PossibleStr{Addr: 0x2040, Size: 80, Jump: true}
@@ -206,6 +227,15 @@ func TestAmd64JumpExtensionBounds(t *testing.T) {
 	for prefix, want := range map[string]uint64{
 		"660fb6c1": 0, "660fb601": 0, "660fb60424": 0, // MOVZX AX, byte
 		"0fb601":                   256, // MOVZX EAX, byte
+		"0fb6023c027f7f":           256, // MOVZX EAX, [RDX]; CMP AL, 2; JG permits 0xff
+		"0fb6023c037d7f":           256, // JGE outside
+		"0fb6023c037c02eb7f":       256, // JL to dispatch
+		"0fb6023c027e02eb7f":       256, // JLE to dispatch
+		"0fb6023c027f7f3c04777f":   5,   // JA still bounds AL despite a tighter signed guard
+		"0fb6023c02777f":           3,   // JA excludes 0xff
+		"0fb60283f8027f7f":         3,   // CMP EAX, 2; JG after a byte load
+		"83f8027f7f0fb6c0":         256, // MOVZX after JG cannot prove EAX was nonnegative
+		"83f9027f7f0fb6c1":         256, // likewise when copying CL to EAX
 		"0fb601483d00040000777f":   256, // wider guard after load
 		"0fb701483d00000200777f":   65536,
 		"0fb601483d02000000777f":   3,

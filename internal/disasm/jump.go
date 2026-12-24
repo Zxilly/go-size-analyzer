@@ -15,9 +15,10 @@ const (
 // JumpReferences returns the jump tables dispatched by one Go function.
 //
 // The Go compiler never records a table length, so it is derived from the
-// instructions that bound the index: an unsigned guard, a mask, a bit-field
-// extraction or a byte or halfword zero extension. A table is reported only when all
-// of its entries resolve to instruction boundaries inside the same function.
+// instructions that bound the index: a guard, a mask, a bit-field extraction
+// or a byte or halfword zero extension. Signed guards require proof that the
+// index is nonnegative at the comparison width. A table is reported only when
+// all entries resolve to instruction boundaries inside the same function.
 //
 // read returns file-backed bytes at a virtual address. resolve maps the raw
 // word stored at slot to its virtual address, applying any relocation or chained
@@ -127,18 +128,28 @@ const (
 	limitNone  jumpLimit = iota
 	limitLess            // compared register < value
 	limitEqual           // compared register <= value
+	limitSignedLess
+	limitSignedEqual
 )
 
 func jumpCondLimits(cond effectCond) (taken, notTaken jumpLimit) {
 	switch cond {
-	case condULT, condSLT:
+	case condULT:
 		return limitLess, limitNone
-	case condUGE, condSGE:
+	case condUGE:
 		return limitNone, limitLess
-	case condULE, condSLE:
+	case condULE:
 		return limitEqual, limitNone
-	case condUGT, condSGT:
+	case condUGT:
 		return limitNone, limitEqual
+	case condSLT:
+		return limitSignedLess, limitNone
+	case condSGE:
+		return limitNone, limitSignedLess
+	case condSLE:
+		return limitSignedEqual, limitNone
+	case condSGT:
+		return limitNone, limitSignedEqual
 	default:
 		return limitNone, limitNone
 	}
@@ -168,7 +179,7 @@ func (f *jumpFlow) release() {
 func (f *jumpFlow) link() {
 	f.preds = make(map[int][]int32)
 	for i, op := range f.cfg.Ops {
-		if op.Kind == effGoto || (op.Kind == effBranch && op.Cond != condCXZ) {
+		if op.Kind == effGoto || op.Kind == effBranch {
 			if target, ok := f.cfg.opAt(op.Imm); ok {
 				f.preds[target] = append(f.preds[target], int32(i))
 			}
@@ -262,8 +273,9 @@ func (f *jumpFlow) tableBase(dispatch int) (uint64, bool) {
 }
 
 type jumpHint struct {
-	count uint64
-	width uint8
+	count  uint64
+	width  uint8
+	signed bool // requires a zero extension before the comparison
 }
 
 // jumpState describes the index while walking backwards from the dispatch.
@@ -410,9 +422,9 @@ func (st *jumpState) apply(f *jumpFlow, i int, taken bool) (uint64, jumpVerdict)
 		}
 		count := op.Imm
 		switch flags {
-		case limitEqual:
+		case limitEqual, limitSignedEqual:
 			count++
-		case limitLess:
+		case limitLess, limitSignedLess:
 		default:
 			return 0, jumpContinue
 		}
@@ -420,13 +432,16 @@ func (st *jumpState) apply(f *jumpFlow, i int, taken bool) (uint64, jumpVerdict)
 			return 0, jumpContinue
 		}
 		src := int8(op.Base)
-		if src == st.reg && op.Width >= st.width {
+		signed := flags == limitSignedLess || flags == limitSignedEqual
+		if !signed && src == st.reg && op.Width >= st.width {
 			// A preceding zero extension may be tighter than this guard.
 			st.constrain(count)
 			return 0, jumpContinue
 		}
-		if old := st.hints[src]; old.count == 0 || count < old.count {
-			st.hints[src] = jumpHint{count: count, width: op.Width}
+		// Prefer an unsigned guard over one that still needs a sign-bit proof.
+		old := st.hints[src]
+		if old.count == 0 || old.signed && !signed || old.signed == signed && count < old.count {
+			st.hints[src] = jumpHint{count: count, width: op.Width, signed: signed}
 		}
 	case effStore:
 		if st.reg >= 0 || op.Base != sp {
@@ -553,6 +568,11 @@ func (st *jumpState) applyWidthAndHint(width uint8, hint jumpHint) {
 			st.constrain(1 << st.width)
 		}
 	}
+	// Only a write narrower than the signed comparison clears its sign bit.
+	// A later truncation of the index (st.width) cannot establish that.
+	if hint.signed && width >= hint.width {
+		return
+	}
 	// A narrow comparison covers the whole index if this write cleared
 	// the bits above it.
 	if hint.count != 0 && width != 0 && hint.width >= st.width {
@@ -562,7 +582,7 @@ func (st *jumpState) applyWidthAndHint(width uint8, hint jumpHint) {
 
 func (st *jumpState) move(reg int8) (uint64, jumpVerdict) {
 	st.reg, st.slot = reg, 0
-	if hint := st.hints[reg]; hint.count != 0 && hint.width >= st.width {
+	if hint := st.hints[reg]; !hint.signed && hint.count != 0 && hint.width >= st.width {
 		st.constrain(hint.count)
 	}
 	return 0, jumpContinue
