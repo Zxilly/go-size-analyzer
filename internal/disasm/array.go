@@ -71,6 +71,8 @@ func ArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]strin
 			}
 			if ok {
 				refs = appendBounds(refs, ref)
+			} else {
+				refs = parallelArrays(refs, ops, i, code, pc, arch)
 			}
 		default:
 			continue
