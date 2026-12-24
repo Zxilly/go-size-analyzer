@@ -156,7 +156,7 @@ func (e *Extractor) Extract(start, end uint64) []PossibleStr {
 		refs = append(refs, ref)
 	}
 	refs = append(refs, scanDomainTables(code, start, e.goarch, e.pointerTable)...)
-	arrays := arrayReferences(code, start, e.goarch, e.runtimeCalls, e, sliced)
+	arrays := scanArrayReferences(code, start, e.goarch, e.runtimeCalls, e, sliced)
 	for _, a := range arrays {
 		if a.Header {
 			var ok bool

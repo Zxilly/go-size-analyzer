@@ -16,10 +16,10 @@ var arrayBuffers sync.Pool
 // slice variable; its Size is the element stride, pending header validation.
 // Other results name a statically addressed array and give a byte count.
 func ArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]string) []PossibleStr {
-	return arrayReferences(code, pc, arch, calls, nil, nil)
+	return scanArrayReferences(code, pc, arch, calls, nil, nil)
 }
 
-func arrayReferences(code []byte, pc uint64, arch string, calls map[uint64]string, e *Extractor, sliced []PossibleStr) []PossibleStr {
+func scanArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]string, e *Extractor, sliced []PossibleStr) []PossibleStr {
 	if len(calls) == 0 || len(code) < 20 || len(code) > 128<<10 || pc+uint64(len(code)) < pc {
 		return nil
 	}

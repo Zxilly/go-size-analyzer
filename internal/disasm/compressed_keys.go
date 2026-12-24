@@ -92,13 +92,7 @@ func (e *Extractor) compressedKeys(all []arrayOp, start int, code []byte, pc uin
 		return none, false
 	}
 	table, key, typ := ops[call-3], ops[call-2], ops[call-1]
-	keyReg := uint8(2) // CX
-	if e.goarch == "arm64" {
-		keyReg = 3 // R2
-	}
-	if table.kind != arrayAddress || table.dst == idx || key.kind != arrayLoad || key.dst != keyReg ||
-		key.base != table.dst || key.index != idx || key.scale != 4 || key.width != 4 || key.addr != 0 ||
-		typ.kind != arrayAddress || typ.dst != 1 || !e.sliceBacking(table.addr, n*4) {
+	if !e.compressedKeyRead(table, key, typ, idx, n) {
 		return none, false
 	}
 	// Check every real instruction, including the second half of ADRP/ADD.
@@ -118,6 +112,19 @@ func (e *Extractor) compressedKeys(all []arrayOp, start int, code []byte, pc uin
 		return none, false
 	}
 	return PossibleStr{Addr: table.addr, Size: n * 4, PC: key.pc, Array: true}, true
+}
+
+func (e *Extractor) compressedKeyRead(table, key, typ arrayOp, idx uint8, n uint64) bool {
+	keyReg := uint8(2) // CX
+	if e.goarch == "arm64" {
+		keyReg = 3 // R2
+	}
+	if table.kind != arrayAddress || table.dst == idx || key.kind != arrayLoad || key.dst != keyReg ||
+		key.base != table.dst || key.index != idx || key.scale != 4 || key.width != 4 || key.addr != 0 ||
+		typ.kind != arrayAddress || typ.dst != 1 || !e.sliceBacking(table.addr, n*4) {
+		return false
+	}
+	return true
 }
 
 // The order of the three spills (index, next offset, length) varies. The
