@@ -12,6 +12,8 @@ import (
 	"github.com/Zxilly/go-size-analyzer/internal/entity"
 )
 
+// Disasm extracts native instruction candidates in parallel. The caller
+// consumes every batch and all follow-up references on this goroutine.
 func (k *KnownInfo) Disasm() error {
 	k.KnownAddr.BuildSymbolCoverage()
 
@@ -22,67 +24,104 @@ func (k *KnownInfo) Disasm() error {
 	if err != nil {
 		if errors.Is(err, disasm.ErrArchNotSupported) {
 			slog.Warn("Disassembler not supported on this architecture")
-			return err
 		}
 		return err
 	}
-	descriptors := k.helperData()
-	k.configureNativeCalls(e, descriptors != nil)
 
-	var stringData func(uint64, uint64) bool
-	if fields, ok := k.RuntimeData(); ok && k.runtime.md != nil {
-		stringData = k.stringTableTarget(fields, true)
-		e.SetStringDataCheck(stringData)
-	}
-	inline := k.inlineReferences()
-	added, throw := 0, 0
-	consume := func(fn *entity.Function, refs []disasm.PossibleStr) {
-		for _, ref := range refs {
-			if ref.DictCallee != 0 {
-				k.RecordDictionaryArg(fn, ref.DictCallee, ref.Addr)
-				continue
-			}
-			if ref.Helper != disasm.NoHelper {
-				ref.Size = descriptors.resolveRef(ref)
-				ref.Copy = ref.Helper == disasm.WBMove || ref.Helper == disasm.TypedMemMove
-				ref.Read = !ref.Copy
-			}
-			if !e.ValidateReference(ref) ||
-				ref.Check == disasm.CheckStringData && (stringData == nil || !stringData(ref.Addr, ref.Size)) ||
-				ref.Check == disasm.CheckSliceTable && !k.validDomain(ref) {
-				throw++
-				continue
-			}
-			added++
-
-			source := entity.AddrSourceDisasm
-			if ref.Jump {
-				source = entity.AddrSourceJumpTable
-			} else if ref.Array {
-				source = entity.AddrSourceStaticArray
-				if ref.StringElements {
-					e.VisitArrayStrings(ref, func(addr, size uint64) { k.KnownAddr.InsertDisasm(addr, size, fn, source) })
-				}
-			} else if ref.Copy {
-				source = entity.AddrSourceStaticCopy
-			} else if ref.Read {
-				source = entity.AddrSourceStaticRead
-				k.RecordInterfaceLoad(ref.Addr, ref.Size, fn)
-			}
-			k.KnownAddr.InsertDisasm(ref.Addr, ref.Size, fn, source)
-			if ref.Array || ref.Copy {
-				inline.record(fn, ref.PC, ref.Addr, ref.Size)
-			}
-		}
-	}
+	consumer := k.prepareNativeReferences(e)
+	consume := consumer.consume
 	k.extractFunctions(e, consume)
 	k.collectMapTables(e, consume)
 	k.collectStdlibArray(consume)
 	k.CollectDictionaries()
 
-	slog.Info(fmt.Sprintf("Disassemble functions done, took %s, added %d, throw %d", time.Since(startTime), added, throw))
-
+	slog.Info(fmt.Sprintf("Disassemble functions done, took %s, added %d, throw %d", time.Since(startTime), consumer.added, consumer.rejected))
 	return nil
+}
+
+// Workers read the configured extractor and emit candidates. The inline
+// cache, counters and writes to function and package evidence belong to
+// one consumer.
+type nativeReferenceConsumer struct {
+	k               *KnownInfo
+	extractor       *disasm.Extractor
+	descriptors     *helperData
+	stringData      func(uint64, uint64) bool
+	inline          *inlineReader
+	added, rejected int
+}
+
+func (k *KnownInfo) prepareNativeReferences(e *disasm.Extractor) nativeReferenceConsumer {
+	descriptors := k.helperData()
+	k.configureNativeCalls(e, descriptors != nil)
+	var stringData func(uint64, uint64) bool
+	if fields, ok := k.RuntimeData(); ok && k.runtime.md != nil {
+		stringData = k.stringTableTarget(fields, true)
+		e.SetStringDataCheck(stringData)
+	}
+	return nativeReferenceConsumer{
+		k: k, extractor: e, descriptors: descriptors,
+		stringData: stringData, inline: k.inlineReferences(),
+	}
+}
+
+func (c *nativeReferenceConsumer) consume(fn *entity.Function, refs []disasm.PossibleStr) {
+	for _, ref := range refs {
+		// Dictionary sizes are established later from the callee's loads.
+		if ref.DictCallee != 0 {
+			c.k.RecordDictionaryArg(fn, ref.DictCallee, ref.Addr)
+			continue
+		}
+		if !c.validate(&ref) {
+			c.rejected++
+			continue
+		}
+		c.added++
+		c.record(fn, &ref)
+	}
+}
+
+// Resolve helper operands on the local candidate before checking bounds.
+func (c *nativeReferenceConsumer) validate(ref *disasm.PossibleStr) bool {
+	if ref.Helper != disasm.NoHelper {
+		ref.Size = c.descriptors.resolveRef(*ref)
+		ref.Copy = ref.Helper == disasm.WBMove || ref.Helper == disasm.TypedMemMove
+		ref.Read = !ref.Copy
+	}
+	if !c.extractor.ValidateReference(*ref) {
+		return false
+	}
+	switch ref.Check {
+	case disasm.CheckStringData:
+		return c.stringData != nil && c.stringData(ref.Addr, ref.Size)
+	case disasm.CheckSliceTable:
+		return c.k.validDomain(*ref)
+	default:
+		return true
+	}
+}
+
+func (c *nativeReferenceConsumer) record(fn *entity.Function, ref *disasm.PossibleStr) {
+	k := c.k
+	source := entity.AddrSourceDisasm
+	switch {
+	case ref.Jump:
+		source = entity.AddrSourceJumpTable
+	case ref.Array:
+		source = entity.AddrSourceStaticArray
+		if ref.StringElements {
+			c.extractor.VisitArrayStrings(*ref, func(addr, size uint64) { k.KnownAddr.InsertDisasm(addr, size, fn, source) })
+		}
+	case ref.Copy:
+		source = entity.AddrSourceStaticCopy
+	case ref.Read:
+		source = entity.AddrSourceStaticRead
+		k.RecordInterfaceLoad(ref.Addr, ref.Size, fn)
+	}
+	k.KnownAddr.InsertDisasm(ref.Addr, ref.Size, fn, source)
+	if ref.Array || ref.Copy {
+		c.inline.record(fn, ref.PC, ref.Addr, ref.Size)
+	}
 }
 
 // Resolve the runtime and shaped function entry points once per binary.
