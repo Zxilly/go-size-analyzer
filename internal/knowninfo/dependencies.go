@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"sync"
 
 	"github.com/ZxillyFork/gore"
 	"github.com/ZxillyFork/gosym"
@@ -125,6 +126,8 @@ func (m *Dependencies) FinishLoad(imports bool) {
 // ClearCaches releases per-package file and function caches.
 // Call after all analyzers that need FuncCount() have completed.
 func (m *Dependencies) ClearCaches() {
+	m.pclnData = nil
+	m.pclnEntries = nil
 	_ = m.Trie.Walk(func(_ string, value *entity.Package) error {
 		value.ClearCache()
 		return nil
@@ -183,6 +186,7 @@ func (m *Dependencies) AddFromPclntab(gp *gore.Package, typ entity.PackageType, 
 
 func (k *KnownInfo) LoadPackages(f *gore.GoFile, isWasm bool) error {
 	slog.Info("Loading packages...")
+	k.preparedTypes = nil
 
 	pkgs := NewDependencies(k)
 	k.Deps = pkgs
@@ -202,6 +206,19 @@ func (k *KnownInfo) LoadPackages(f *gore.GoFile, isWasm bool) error {
 		if err := w.IndexFunctions(f.FileInfo.Arch, pclntab.Funcs); err != nil {
 			return err
 		}
+	}
+
+	// GoRE initializes its packages once from the in-memory PCLN table.
+	// Only GetTypes reads sections here. Join before DWARF, symbols or
+	// other file reads and keep all attribution on the calling goroutine.
+	if !isWasm && len(pclntab.Funcs) >= 1024 && k.workers(2) > 1 {
+		var wg sync.WaitGroup
+		input := &typeInput{}
+		wg.Go(func() { input.types, input.err = f.GetTypes() })
+		defer func() {
+			wg.Wait()
+			k.preparedTypes = input
+		}()
 	}
 
 	self, err := f.GetPackages()

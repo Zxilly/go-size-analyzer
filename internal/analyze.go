@@ -22,6 +22,8 @@ import (
 )
 
 type Options struct {
+	// WorkerLimit is a per-file cap for callers analyzing several files.
+	WorkerLimit     int
 	CoverageDetails bool
 	SkipSymbol      bool
 	SkipDisasm      bool
@@ -58,6 +60,7 @@ func Analyze(name string, reader io.ReaderAt, size uint64, options Options) (*re
 	}
 
 	k := &knowninfo.KnownInfo{
+		WorkerLimit:        options.WorkerLimit,
 		Size:               size,
 		BuildInfo:          file.BuildInfo,
 		SkipSymbolMetadata: options.SkipSymbol,
@@ -201,10 +204,6 @@ func analyzeNative(k *knowninfo.KnownInfo, options Options) ([]*entity.Section, 
 			slog.Warn("DWARF parsing failed, fallback to symbol and disasm")
 		}
 	}
-
-	// Gore file is fully consumed after DWARF parsing.
-	debug.FreeOSMemory()
-	utils.WaitDebugger("After force gc")
 
 	// fixme: add data symbol support to go gc
 	record := !options.SkipSymbol

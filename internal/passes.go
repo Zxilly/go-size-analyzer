@@ -44,5 +44,5 @@ func finishAttribution(k *knowninfo.KnownInfo, imports bool) {
 	k.AnalyzeEmbed()
 	k.Deps.FinishLoad(imports)
 	utils.WaitDebugger("All analyzers and deps done")
-	k.Deps.ClearCaches()
+	k.ReleaseAnalysisCaches()
 }

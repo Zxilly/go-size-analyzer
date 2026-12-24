@@ -4,6 +4,7 @@ import (
 	"debug/dwarf"
 	"encoding/binary"
 	"log/slog"
+	"runtime"
 	"strings"
 
 	"github.com/ZxillyFork/gore"
@@ -40,14 +41,18 @@ type VersionFlag struct {
 }
 
 type KnownInfo struct {
-	mapTables    map[uint64]mapTableLayout
-	dictionaries *dictionaryFacts
-	runtime      runtimeInfo
-	Size         uint64
-	BuildInfo    *gore.BuildInfo
-	Sects        *entity.Store
-	Deps         *Dependencies
-	KnownAddr    *entity.KnownAddr
+	// WorkerLimit caps parallel work for one input in a batch. Zero uses
+	// the runtime's limit. Never change a process-wide setting per file.
+	WorkerLimit   int
+	preparedTypes *typeInput
+	mapTables     map[uint64]mapTableLayout
+	dictionaries  *dictionaryFacts
+	runtime       runtimeInfo
+	Size          uint64
+	BuildInfo     *gore.BuildInfo
+	Sects         *entity.Store
+	Deps          *Dependencies
+	KnownAddr     *entity.KnownAddr
 
 	GoStringSymbol *entity.AddrPos
 
@@ -66,6 +71,28 @@ type KnownInfo struct {
 	interfaceTargets   []interfaceTarget
 	DwarfFailure       error
 	SkipSymbolMetadata bool
+}
+
+func (k *KnownInfo) workers(limit int) int {
+	if k.WorkerLimit > 0 {
+		limit = min(limit, k.WorkerLimit)
+	}
+	return min(runtime.GOMAXPROCS(0), limit)
+}
+
+// ReleaseAnalysisCaches ends the discovery phase. The file ledger uses
+// package claims, section mappings and recognized ranges, not the parsers
+// and indexes that produced them. Keep the caller's reader and wrapper live.
+func (k *KnownInfo) ReleaseAnalysisCaches() {
+	k.Deps.ClearCaches()
+	k.Gore = nil
+	k.KnownAddr = nil
+	k.preparedTypes = nil
+	k.mapTables = nil
+	k.dictionaries = nil
+	k.dwarfKinds = nil
+	k.runtime.md = nil
+	k.runtime.mask = nil
 }
 
 func (k *KnownInfo) LoadGoreInfo(f *gore.GoFile, isWasm bool) error {

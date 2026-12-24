@@ -13,6 +13,20 @@ import (
 	"github.com/Zxilly/go-size-analyzer/internal/entity"
 )
 
+type typeInput struct {
+	types []*gore.GoType
+	err   error
+}
+
+// Consume at the same point as serial decoding, including any parse error.
+func (k *KnownInfo) takeTypes() ([]*gore.GoType, error) {
+	if input := k.preparedTypes; input != nil {
+		k.preparedTypes = nil
+		return input.types, input.err
+	}
+	return k.Gore.GetTypes()
+}
+
 // AnalyzeTypes extracts type descriptors from the binary's moduledata and
 // attributes them as data symbols to the appropriate packages.
 // It also resolves itab (interface table) entries.
@@ -28,7 +42,7 @@ func (k *KnownInfo) AnalyzeTypes() error {
 	typesStart := typesSection.Address
 	typesEnd := typesStart + typesSection.Length
 
-	types, err := k.Gore.GetTypes()
+	types, err := k.takeTypes()
 	if err != nil {
 		return fmt.Errorf("type analysis get types: %w", err)
 	}
@@ -49,21 +63,11 @@ func (k *KnownInfo) AnalyzeTypes() error {
 		return cmp.Compare(a.Addr, b.Addr)
 	})
 
-	// Deduplicate by address (keep first occurrence after sort).
-	deduped := make([]*gore.GoType, 0, len(types))
-	var lastAddr uint64
+	// The slice belongs to this pass. Keep the first descriptor per address.
+	filtered := types[:0]
 	for _, t := range types {
-		if len(deduped) > 0 && t.Addr == lastAddr {
-			continue
-		}
-		lastAddr = t.Addr
-		deduped = append(deduped, t)
-	}
-
-	// Filter to types within the types region.
-	filtered := make([]*gore.GoType, 0, len(deduped))
-	for _, t := range deduped {
-		if t.Addr >= typesStart && t.Addr < typesEnd {
+		if t.Addr >= typesStart && t.Addr < typesEnd &&
+			(len(filtered) == 0 || filtered[len(filtered)-1].Addr != t.Addr) {
 			filtered = append(filtered, t)
 		}
 	}
@@ -88,7 +92,7 @@ func (k *KnownInfo) AnalyzeTypes() error {
 		}
 
 		pkg := k.resolveTypePackage(t.PackagePath)
-		symName := fmt.Sprintf("type:%s", t.Name)
+		symName := "type:" + t.Name
 		sym := entity.NewSymbol(symName, t.Addr, size, entity.AddrTypeData)
 		if t.FlatSize == 0 {
 			sym.Boundary = "estimated"
@@ -200,12 +204,10 @@ func (k *KnownInfo) attributeTypeAuxRanges(typesEnd uint64) (int, error) {
 			existing.Size += r.Size
 		} else {
 			summaries[key] = entity.NewSymbol(auxSummaryName(r), r.Addr, r.Size, entity.AddrTypeData)
+			pkg.Symbols = append(pkg.Symbols, summaries[key])
 		}
 	}
 
-	for key, sym := range summaries {
-		key.pkg.Symbols = append(key.pkg.Symbols, sym)
-	}
 	return attributed, nil
 }
 
@@ -214,7 +216,7 @@ func (k *KnownInfo) attributeTypeAuxRanges(typesEnd uint64) (int, error) {
 // summary collapses them under one owner-keyed name.
 func auxSummaryName(r gore.TypeAuxRange) string {
 	if r.Owner != nil && r.Owner.Name != "" {
-		return fmt.Sprintf("type.aux:%s", r.Owner.Name)
+		return "type.aux:" + r.Owner.Name
 	}
 	return "type.aux:shared"
 }
@@ -222,7 +224,7 @@ func auxSummaryName(r gore.TypeAuxRange) string {
 func auxSymbolName(r gore.TypeAuxRange) string {
 	kind := auxKindTag(r.Kind)
 	if r.Owner != nil && r.Owner.Name != "" {
-		return fmt.Sprintf("type.%s:%s", kind, r.Owner.Name)
+		return "type." + kind + ":" + r.Owner.Name
 	}
 	return fmt.Sprintf("type.%s:0x%x", kind, r.Addr)
 }
