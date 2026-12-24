@@ -3,6 +3,7 @@ package entity
 import (
 	"cmp"
 	"fmt"
+	"math/bits"
 	"slices"
 )
 
@@ -91,6 +92,7 @@ type fileAttributeKey struct {
 type fileAttributes struct {
 	fileAttributeKey
 	owner, source int
+	lastStart     int // event index of the latest retained range; zero: none
 }
 
 func NewFileLedger(size uint64) *FileLedger {
@@ -156,7 +158,16 @@ func (l *FileLedger) Add(c FileClaim) error {
 			}
 			l.lastAttribute = id
 		}
-		l.events = append(l.events, fileEvent{at: c.Offset, attribute: id}, fileEvent{at: c.Offset + c.Size, attribute: -id})
+		// Only the presence of an attribute matters, never its multiplicity, so a
+		// range touching the attribute's latest one extends it in place. Index
+		// zero holds a file boundary and therefore never starts a range.
+		attribute, end := &l.attributes[id-1], c.Offset+c.Size
+		if i := attribute.lastStart; i > 0 && c.Offset >= l.events[i].at && c.Offset <= l.events[i+1].at {
+			l.events[i+1].at = max(l.events[i+1].at, end)
+			return nil
+		}
+		attribute.lastStart = len(l.events)
+		l.events = append(l.events, fileEvent{at: c.Offset, attribute: id}, fileEvent{at: end, attribute: -id})
 	}
 	return nil
 }
@@ -214,11 +225,54 @@ func (l *FileLedger) groupIDs() [][]int {
 	return groups
 }
 
+const (
+	fileEventRadixBits = 11
+	// Clearing the digit counters outweighs a comparison sort on short inputs.
+	fileEventRadixMin = 1 << fileEventRadixBits
+)
+
+// sortFileEvents orders events by offset and returns the sorted storage, which
+// may be a new slice. No offset exceeds limit, so its width bounds the passes.
+// Events at one offset are applied together; their relative order is irrelevant.
+func sortFileEvents(events []fileEvent, limit uint64) []fileEvent {
+	if len(events) < fileEventRadixMin {
+		slices.SortFunc(events, func(a, b fileEvent) int { return cmp.Compare(a.at, b.at) })
+		return events
+	}
+	const mask = 1<<fileEventRadixBits - 1
+	scratch := make([]fileEvent, len(events))
+	for shift := 0; shift < bits.Len64(limit); shift += fileEventRadixBits {
+		var next [1 << fileEventRadixBits]int
+		for i := range events {
+			next[events[i].at>>shift&mask]++
+		}
+		if next[events[0].at>>shift&mask] == len(events) {
+			continue // every event shares this digit
+		}
+		total := 0
+		for digit, count := range next {
+			next[digit] = total
+			total += count
+		}
+		for _, e := range events {
+			digit := e.at >> shift & mask
+			scratch[next[digit]] = e
+			next[digit]++
+		}
+		events, scratch = scratch, events
+	}
+	return events
+}
+
 // Finish partitions physical bytes by evidence priority. Ownership is counted
 // as a set, so duplicate claims cannot inflate unique or shared coverage.
 func (l *FileLedger) Finish(details bool) *FileCoverage {
+	l.events = sortFileEvents(l.events, l.size)
 	events := l.events
-	slices.SortFunc(events, func(a, b fileEvent) int { return cmp.Compare(a.at, b.at) })
+	// Sorting moves events, so ranges added later must not extend old indices.
+	for i := range l.attributes {
+		l.attributes[i].lastStart = 0
+	}
 	groups := l.groupIDs()
 	definitions, references, metadata := newFileCounts(len(l.names)), newFileCounts(len(l.names)), newFileCounts(len(l.names))
 	evidence := map[FileEvidence]int{}
