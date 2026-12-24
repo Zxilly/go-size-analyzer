@@ -229,14 +229,27 @@ func TestAmd64JumpSpillClobbers(t *testing.T) {
 }
 
 func TestAmd64JumpSignedTableSize(t *testing.T) {
-	for name, prefix := range map[string]string{
-		"mask": "83e00783f8027f7f", // AND EAX, 7; CMP EAX, 2; JG outside
+	three := []PossibleStr{{Addr: jumpTestTable, Size: 24, Jump: true}}
+	for _, tc := range []struct {
+		name, prefix string
+		want         []PossibleStr
+	}{
+		{"mask", "83e00783f8027f7f", three}, // AND EAX, 7; CMP EAX, 2; JG outside
 		// MOVZX EAX, [RDX]; CMP EAX, 2; JG outside; CMP AL, 7; JA outside
-		"competing guards": "0fb60283f8027f7f3c07777f",
+		{"competing guards", "0fb60283f8027f7f3c07777f", three},
+		// AND ECX, 7; MOV EAX, ECX precedes the guards on EAX and AL.
+		{"copy signed", "83e10789c883f8027f7f", three},
+		{"copy unsigned byte", "83e10789c83c02777f", three},
+		{"copy competing guards", "83e10789c883f8027f7f3c05777f", three},
+		{"self copy signed", "83e00789c083f8027f7f", three},
+		// MOV ECX, [RDX]; MOVZX EAX, CL; CMP AL, 2; JG still permits 0xff.
+		{"copy signed byte", "8b0a0fb6c13c027f7f", nil},
+		// MOVZX EAX, AL after JG cannot prove the copied EAX was nonnegative.
+		{"truncate after signed guard", "8b0a89c883f8027f7f0fb6c0", nil},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			// Keep LEA and JMP at the sample's addresses, followed by eight RETs.
-			code := sliceReadBytes(t, prefix)
+			code := sliceReadBytes(t, tc.prefix)
 			pc := uint64(jumpTestCode + 6 - len(code))
 			code = append(code, jumpSamples()[0].code[6:16]...)
 			var targets []uint64
@@ -247,7 +260,7 @@ func TestAmd64JumpSignedTableSize(t *testing.T) {
 			for name, n := range map[string]int{"exact": 3, "valid adjacent words": 8} {
 				t.Run(name, func(t *testing.T) {
 					got := JumpReferences(code, pc, "amd64", jumpReader(targets[:n]), nil)
-					require.Equal(t, []PossibleStr{{Addr: jumpTestTable, Size: 24, Jump: true}}, got)
+					require.Equal(t, tc.want, got)
 				})
 			}
 		})

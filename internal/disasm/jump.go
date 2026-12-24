@@ -289,6 +289,15 @@ func (b *jumpBounds) record(width uint8, count uint64) {
 	}
 }
 
+func (b *jumpBounds) mergeUpTo(other jumpBounds, maxWidth uint8) {
+	for i, count := range other {
+		width := uint8(8 << i)
+		if width <= maxWidth && count != 0 {
+			b.record(width, uint64(count))
+		}
+	}
+}
+
 type jumpHint struct {
 	unsigned jumpBounds
 	signed   jumpBounds // requires proof that the sign bit is clear
@@ -551,6 +560,11 @@ func (st *jumpState) apply(f *jumpFlow, i int, taken bool) (uint64, jumpVerdict)
 		}
 		st.applyWidthAndHint(op.Width, hint)
 		if op.Kind == effCopy && op.Base < 32 {
+			// Guards on the copied bits may need an earlier source write
+			// to prove that they bound the index.
+			src := &st.hints[op.Base]
+			src.unsigned.mergeUpTo(hint.unsigned, op.Width)
+			src.signed.mergeUpTo(hint.signed, op.Width)
 			return st.move(int8(op.Base))
 		}
 		return st.unbounded()
