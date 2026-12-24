@@ -94,3 +94,43 @@ func TestPEFileMetadataExcludesMemoryOnlyTargets(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got.Symbols, 1, "debug data is not a runtime data object")
 }
+
+func TestHybridPEAndZeroVirtualSize(t *testing.T) {
+	w, data := peMetadataFixture()
+	sect := w.file.Sections[1]
+	sect.Characteristics |= pe.IMAGE_SCN_CNT_UNINITIALIZED_DATA
+	sect.VirtualSize = 0
+	meta, err := LoadFileMetadata(w, bytes.NewReader(data), uint64(len(data)))
+	require.NoError(t, err)
+	require.Len(t, meta.Symbols, 3)
+	w.file.Symbols = []*pe.Symbol{{Name: "first", SectionNumber: 2}, {Name: "last", SectionNumber: 2, Value: 8}}
+	var names []string
+	require.NoError(t, w.LoadSymbols(func(name string, addr, size uint64, typ entity.AddrType) {
+		require.Equal(t, entity.AddrTypeData, typ)
+		names = append(names, name)
+	}, nil))
+	require.Equal(t, []string{"first"}, names)
+	store := w.LoadSections()
+	store.BuildCache()
+	require.True(t, store.IsData(0x402000, 32))
+	sect.VirtualAddress, sect.Offset = math.MaxUint32-1, math.MaxUint32-1
+	got := w.LoadSections().Sections[".data"]
+	require.Equal(t, uint64(math.MaxUint32)+31, got.End)
+	require.Equal(t, w.imageBase+uint64(math.MaxUint32)+31, got.AddrEnd)
+}
+
+func TestPEStringTableWithoutSymbols(t *testing.T) {
+	w, data := peMetadataFixture()
+	w.file.NumberOfSymbols = 0
+	for _, size := range []uint32{0, 3, 4, 16, math.MaxUint32} {
+		binary.LittleEndian.PutUint32(data[0x40:], size)
+		got, err := LoadFileMetadata(w, bytes.NewReader(data), uint64(len(data)))
+		require.NoError(t, err)
+		require.Empty(t, got.Symbols)
+		if size == 4 || size == 16 {
+			require.Equal(t, []MetadataRange{metadataRange(0x40, uint64(size), "pe-coff-string-table")}, got.Ranges)
+		} else {
+			require.Empty(t, got.Ranges)
+		}
+	}
+}

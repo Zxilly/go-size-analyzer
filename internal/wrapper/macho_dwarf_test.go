@@ -150,3 +150,21 @@ func makeMachoDwarfFile(t *testing.T, sections []machoDwarfSection, compressed b
 	require.NoError(t, err)
 	return f
 }
+
+func TestMachODWARFAggregateBudgetAndDuplicates(t *testing.T) {
+	sections := []machoDwarfSection{
+		{"abbrev", []byte{1, 0x11, 0, 0, 0, 0}},
+		{"info", []byte{8, 0, 0, 0, 4, 0, 0, 0, 0, 0, 8, 1}},
+		{"info", []byte{0xff}},
+		{"line_str", []byte{0}},
+		{"line_str", []byte{0xff}},
+	}
+	f := makeMachoDwarfFile(t, sections, true)
+	_, err := machoDWARFWithBudget(f, 18)
+	require.ErrorContains(t, err, "decompression limit")
+	d, err := machoDWARFWithBudget(f, 19)
+	require.NoError(t, err)
+	entry, err := d.Reader().Next()
+	require.NoError(t, err)
+	require.Equal(t, dwarf.TagCompileUnit, entry.Tag)
+}

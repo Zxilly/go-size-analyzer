@@ -2,13 +2,16 @@ package wrapper
 
 import (
 	"bytes"
-	"debug/pe"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
+)
 
-	"github.com/Zxilly/go-size-analyzer/internal/entity"
+const (
+	coffSymClassExternal     = 2
+	coffSymClassStatic       = 3
+	coffSymClassWeakExternal = 105
 )
 
 func (p *PeWrapper) loadFileMetadata(r metadataReader) (FileMetadata, error) {
@@ -17,7 +20,16 @@ func (p *PeWrapper) loadFileMetadata(r metadataReader) (FileMetadata, error) {
 		return result, errors.New("missing PE metadata header")
 	}
 	off, count := uint64(p.file.PointerToSymbolTable), uint64(p.file.NumberOfSymbols)
-	if off == 0 && count == 0 {
+	if count == 0 {
+		// COFF may carry only a string table for long section names.
+		// An unused pointer without a complete table supplies no evidence.
+		if off != 0 {
+			if h, err := r.read(off, 4); err == nil {
+				if size := uint64(binary.LittleEndian.Uint32(h)); size >= 4 {
+					_ = r.add(&result, off, size, "pe-coff-string-table")
+				}
+			}
+		}
 		return result, nil
 	}
 	if off == 0 {
@@ -64,21 +76,16 @@ func (p *PeWrapper) loadFileMetadata(r metadataReader) (FileMetadata, error) {
 			continue
 		}
 		// File, section, label and scope records do not define an owned object.
-		if b[16] != 2 && b[16] != 3 && b[16] != 105 {
+		if b[16] != coffSymClassExternal && b[16] != coffSymClassStatic && b[16] != coffSymClassWeakExternal {
 			continue
 		}
 		target := p.file.Sections[section-1]
 		value := uint64(binary.LittleEndian.Uint32(b[8:]))
-		if target.Offset == 0 || value >= uint64(target.Size) || metadataDebugSection(target.Name) || target.Characteristics&pe.IMAGE_SCN_CNT_UNINITIALIZED_DATA != 0 {
+		if value >= peBacking(target) || metadataDebugSection(target.Name) {
 			continue
 		}
-		var typ entity.AddrType
-		switch {
-		case target.Characteristics&pe.IMAGE_SCN_CNT_CODE != 0:
-			typ = entity.AddrTypeText
-		case target.Characteristics&pe.IMAGE_SCN_CNT_INITIALIZED_DATA != 0:
-			typ = entity.AddrTypeData
-		default:
+		typ, ok := peSectionAddrType(target)
+		if !ok {
 			continue
 		}
 		if err := r.check(uint64(target.Offset), uint64(target.Size)); err != nil {
@@ -102,7 +109,7 @@ func (p *PeWrapper) loadFileMetadata(r metadataReader) (FileMetadata, error) {
 			}
 			ranges = append(ranges, metadataRange(strOff+nameOff, nameSize, "symbol_name"))
 		}
-		if !metadataSymbolName(name) || (b[16] == 3 && name == target.Name) {
+		if !metadataSymbolName(name) || (b[16] == coffSymClassStatic && name == target.Name) {
 			continue
 		}
 		base := uint64(target.VirtualAddress)

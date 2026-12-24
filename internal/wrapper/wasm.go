@@ -3,8 +3,8 @@ package wrapper
 import (
 	"bufio"
 	"bytes"
-	"cmp"
 	"debug/dwarf"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -12,11 +12,11 @@ import (
 	"log/slog"
 	"math"
 	"runtime/debug"
-	"slices"
 	"strings"
 
 	"github.com/ZxillyFork/gore"
 	"github.com/ZxillyFork/gosym"
+	"github.com/eliben/watgo"
 	"github.com/eliben/watgo/wasmir"
 
 	"github.com/Zxilly/go-size-analyzer/internal/entity"
@@ -190,6 +190,14 @@ func (w *WasmWrapper) LoadRaw(reader io.ReaderAt, size uint64) error {
 	w.mappingsDirty = false
 	w.fileMetadata = nil
 	var names sectionNames
+	var seen [12]bool
+	// GoRE normally supplies the decoded globals, including imported
+	// slots. Standalone layout reads decode only import/global sections.
+	var globals []wasmir.Global
+	if w.module != nil {
+		globals = w.module.Globals
+	}
+	globalSections := header
 	offset := uint64(len(header))
 	for offset < size {
 		sectionOffset := offset
@@ -209,6 +217,12 @@ func (w *WasmWrapper) LoadRaw(reader io.ReaderAt, size uint64) error {
 		}
 
 		name := wasmSectionName(sectionID)
+		if sectionID == 6 || sectionID == 10 || sectionID == 11 {
+			if seen[sectionID] {
+				return fmt.Errorf("duplicate WebAssembly %s section", name)
+			}
+			seen[sectionID] = true
+		}
 		w.fileMetadata = append(w.fileMetadata, entity.FileRange{Offset: sectionOffset, Size: offset - sectionOffset})
 		limited := &io.LimitedReader{R: r, N: int64(payloadSize)}
 		sectionReader := bufio.NewReader(limited)
@@ -219,10 +233,27 @@ func (w *WasmWrapper) LoadRaw(reader io.ReaderAt, size uint64) error {
 				consumed := uint64(payloadSize) - uint64(limited.N) - uint64(sectionReader.Buffered())
 				w.fileMetadata = append(w.fileMetadata, entity.FileRange{Offset: offset, Size: consumed})
 			}
+		case 2, 6:
+			if w.module == nil {
+				payload, readErr := io.ReadAll(sectionReader)
+				if readErr != nil {
+					return readErr
+				}
+				globalSections = append(globalSections, sectionID)
+				globalSections = binary.AppendUvarint(globalSections, uint64(payloadSize))
+				globalSections = append(globalSections, payload...)
+				if sectionID == 6 {
+					module, decodeErr := watgo.DecodeWASM(globalSections)
+					if decodeErr != nil {
+						return decodeErr
+					}
+					globals = module.Globals
+				}
+			}
 		case 10:
 			w.functionSizes, w.functionRanges, err = w.readCodeLayout(sectionReader, offset)
 		case 11:
-			err = w.readDataLayout(sectionReader, offset)
+			err = w.readDataLayout(sectionReader, offset, globals)
 		default:
 		}
 		if err != nil {
@@ -296,53 +327,48 @@ func (*WasmWrapper) DWARF() (*dwarf.Data, error) {
 	return nil, errors.New("dwarf section not supported")
 }
 
-// mergeIntervals merges a pre-sorted slice of [start, end) intervals,
-// combining any that overlap or are adjacent.
-func mergeIntervals(raw [][2]uint64) [][2]uint64 {
-	merged := make([][2]uint64, 0, len(raw))
-	for _, r := range raw {
-		if len(merged) > 0 && r[0] <= merged[len(merged)-1][1] {
-			if r[1] > merged[len(merged)-1][1] {
-				merged[len(merged)-1][1] = r[1]
-			}
-		} else {
-			merged = append(merged, r)
-		}
-	}
-	return merged
-}
-
-// dataSegmentRanges returns the sorted, merged virtual-address intervals
+// wasmDataSegmentRanges returns the sorted, merged virtual-address intervals
 // [start, end) covered by active (non-passive) DataSegments. These are the
 // ranges in linear memory that have actual file-backed bytes.
-func (w *WasmWrapper) wasmDataSegmentRanges() [][2]uint64 {
-	type interval = [2]uint64
-	raw := make([]interval, 0, len(w.module.Data))
+func (w *WasmWrapper) wasmDataSegmentRanges() []addrInterval {
+	if len(w.fileMappings) != 0 {
+		raw := make([]addrInterval, 0, len(w.fileMappings))
+		for _, m := range w.FileAddressMappings() {
+			raw = append(raw, addrInterval{start: m.Addr, end: m.Addr + m.Size})
+		}
+		return mergeAddrIntervals(raw)
+	}
+	if w.module == nil {
+		return nil
+	}
+	raw := make([]addrInterval, 0, len(w.module.Data))
 	for i := range w.module.Data {
 		d := &w.module.Data[i]
 		if d.Mode != wasmir.DataSegmentModeActive || d.MemoryIndex != 0 {
 			continue
 		}
-		if len(d.OffsetExpr) == 0 || d.OffsetExpr[0].Kind != wasmir.InstrI32Const {
-			continue // only i32.const offsets are used by Go-compiled Wasm
+		off := d.OffsetI64
+		if len(d.OffsetExpr) > 0 {
+			var err error
+			off, err = wasmOffset(d.OffsetExpr, w.module.Globals)
+			if err != nil {
+				continue
+			}
 		}
-		off := d.OffsetExpr[0].I32Const
 		if off < 0 {
 			continue
 		}
 		start := uint64(off)
 		end := start + uint64(len(d.Init))
 		if end > start {
-			raw = append(raw, interval{start, end})
+			raw = append(raw, addrInterval{start: start, end: end})
 		}
 	}
-	slices.SortFunc(raw, func(a, b interval) int { return cmp.Compare(a[0], b[0]) })
-	return mergeIntervals(raw)
+	return mergeAddrIntervals(raw)
 }
 
-func wasmMergedSymbolRanges(symbols entity.AddrSpace, typ entity.AddrType) [][2]uint64 {
-	type interval = [2]uint64
-	raw := make([]interval, 0, len(symbols))
+func wasmMergedSymbolRanges(symbols entity.AddrSpace, typ entity.AddrType) []addrInterval {
+	raw := make([]addrInterval, 0, len(symbols))
 	for _, addr := range symbols {
 		if addr.Type != typ || addr.Size == 0 {
 			continue
@@ -354,11 +380,9 @@ func wasmMergedSymbolRanges(symbols entity.AddrSpace, typ entity.AddrType) [][2]
 			end = ^uint64(0)
 		}
 
-		raw = append(raw, interval{start, end})
+		raw = append(raw, addrInterval{start: start, end: end})
 	}
-
-	slices.SortFunc(raw, func(a, b interval) int { return cmp.Compare(a[0], b[0]) })
-	return mergeIntervals(raw)
+	return mergeAddrIntervals(raw)
 }
 
 // ComputeDataSectUsed returns the number of file-backed bytes in the Wasm
@@ -376,33 +400,7 @@ func (w *WasmWrapper) ComputeDataSectUsed(symbols entity.AddrSpace) uint64 {
 		return 0
 	}
 
-	total := uint64(0)
-	symIdx := 0
-	segIdx := 0
-
-	for symIdx < len(symbolRanges) && segIdx < len(segmentRanges) {
-		sym := symbolRanges[symIdx]
-		seg := segmentRanges[segIdx]
-
-		switch {
-		case sym[1] <= seg[0]:
-			symIdx++
-		case seg[1] <= sym[0]:
-			segIdx++
-		default:
-			lo := max(sym[0], seg[0])
-			hi := min(sym[1], seg[1])
-			if lo < hi {
-				total += hi - lo
-			}
-			if sym[1] <= seg[1] {
-				symIdx++
-			} else {
-				segIdx++
-			}
-		}
-	}
-	return total
+	return intersectAddrIntervalsSize(symbolRanges, segmentRanges)
 }
 
 func (w *WasmWrapper) GetSections(codeSectUsed, dataSectUsed uint64) []*entity.Section {

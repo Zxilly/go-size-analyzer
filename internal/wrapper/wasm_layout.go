@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"slices"
 
 	"github.com/eliben/watgo/wasmir"
@@ -81,7 +82,36 @@ func readWasmSigned(r io.ByteReader, bits uint) (int64, uint64, error) {
 	return 0, 0, errors.New("WebAssembly signed integer overflow")
 }
 
-func (w *WasmWrapper) readDataLayout(r *bufio.Reader, offset uint64) error {
+// Follow one-value initializers iteratively. A chain longer than the
+// global table necessarily contains a cycle.
+func wasmOffset(expr []wasmir.Instruction, globals []wasmir.Global) (int64, error) {
+	for depth := 0; depth <= len(globals); depth++ {
+		if len(expr) == 2 && expr[1].Kind == wasmir.InstrEnd {
+			expr = expr[:1]
+		}
+		if len(expr) != 1 {
+			return 0, errors.New("invalid WebAssembly offset expression")
+		}
+		op := expr[0]
+		switch op.Kind {
+		case wasmir.InstrI32Const:
+			return int64(op.I32Const), nil
+		case wasmir.InstrI64Const:
+			return op.I64Const, nil
+		case wasmir.InstrGlobalGet:
+			i := op.GlobalIndex
+			if uint64(i) >= uint64(len(globals)) || globals[i].Mutable || len(globals[i].Init) == 0 {
+				return 0, fmt.Errorf("WebAssembly global %d cannot be evaluated statically", i)
+			}
+			expr = globals[i].Init
+		default:
+			return 0, errors.New("unsupported WebAssembly offset expression")
+		}
+	}
+	return 0, errors.New("cyclic WebAssembly global initializer")
+}
+
+func (w *WasmWrapper) readDataLayout(r *bufio.Reader, offset uint64, globals []wasmir.Global) error {
 	count, n, err := readWasmUint32(r)
 	if err != nil {
 		return err
@@ -96,7 +126,8 @@ func (w *WasmWrapper) readDataLayout(r *bufio.Reader, offset uint64) error {
 		}
 		offset += n
 		memory := uint32(0)
-		known := flags != 1
+		active := flags != 1
+		mappable := active
 		var addr int64
 		if flags > 2 {
 			return fmt.Errorf("unsupported data segment flags %d", flags)
@@ -120,8 +151,16 @@ func (w *WasmWrapper) readDataLayout(r *bufio.Reader, offset uint64) error {
 			case 0x42:
 				addr, n, err = readWasmSigned(r, 64)
 			case 0x23:
-				_, n, err = readWasmUint32(r)
-				known = false
+				var index uint32
+				index, n, err = readWasmUint32(r)
+				if err == nil {
+					var evalErr error
+					addr, evalErr = wasmOffset([]wasmir.Instruction{{Kind: wasmir.InstrGlobalGet, GlobalIndex: index}}, globals)
+					if evalErr != nil {
+						slog.Warn("Skipping WebAssembly data segment with unevaluable global offset", "global", index, "error", evalErr)
+						mappable = false
+					}
+				}
 			default:
 				return fmt.Errorf("unsupported data offset opcode %#x", op)
 			}
@@ -144,8 +183,12 @@ func (w *WasmWrapper) readDataLayout(r *bufio.Reader, offset uint64) error {
 		}
 		offset += n
 		w.fileMetadata = append(w.fileMetadata, entity.FileRange{Offset: start, Size: offset - start})
-		if known && memory == 0 && addr >= 0 {
-			w.addFileMapping(entity.FileMapping{Addr: uint64(addr), FileRange: entity.FileRange{Offset: offset, Size: uint64(size)}})
+		if mappable {
+			if memory != 0 || addr < 0 || w.memory != nil && (uint64(addr) > uint64(len(w.memory)) || uint64(size) > uint64(len(w.memory))-uint64(addr)) {
+				slog.Warn("Skipping WebAssembly data segment outside linear memory 0", "memory", memory, "addr", addr, "size", size)
+			} else {
+				w.addFileMapping(entity.FileMapping{Addr: uint64(addr), FileRange: entity.FileRange{Offset: offset, Size: uint64(size)}})
+			}
 		}
 		if _, err = io.CopyN(io.Discard, r, int64(size)); err != nil {
 			return err

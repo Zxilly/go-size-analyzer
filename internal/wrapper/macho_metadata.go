@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Zxilly/go-size-analyzer/internal/entity"
+	"github.com/blacktop/go-macho/types"
 )
 
 func (m *MachoWrapper) loadFileMetadata(r metadataReader) (FileMetadata, error) {
@@ -20,15 +20,15 @@ func (m *MachoWrapper) loadFileMetadata(r metadataReader) (FileMetadata, error) 
 		return result, err
 	}
 	var order binary.ByteOrder = binary.LittleEndian
-	magic := order.Uint32(header)
-	if magic != 0xfeedface && magic != 0xfeedfacf {
+	magic := types.Magic(order.Uint32(header))
+	if magic != types.Magic32 && magic != types.Magic64 {
 		order = binary.BigEndian
-		magic = order.Uint32(header)
+		magic = types.Magic(order.Uint32(header))
 	}
-	if magic != 0xfeedface && magic != 0xfeedfacf {
+	if magic != types.Magic32 && magic != types.Magic64 {
 		return result, errors.New("invalid Mach-O metadata magic")
 	}
-	is64 := magic == 0xfeedfacf
+	is64 := magic == types.Magic64
 	headerSize := uint64(28)
 	if is64 {
 		headerSize = 32
@@ -45,7 +45,7 @@ func (m *MachoWrapper) loadFileMetadata(r metadataReader) (FileMetadata, error) 
 		return result, err
 	}
 	for _, s := range m.file.Sections {
-		if !machoSectionShouldIgnore(s) && (strings.HasPrefix(s.Name, "__go_") || s.Name == "__gopclntab" || s.Name == "__gosymtab" || s.Name == "__typelink" || s.Name == "__itablink") {
+		if !machoSectionShouldIgnore(s) && machoCompilerMetadata(s.Name) {
 			if err := r.add(&result, uint64(s.Offset), s.Size, "macho-metadata:"+s.Name); err != nil {
 				return result, err
 			}
@@ -56,7 +56,7 @@ func (m *MachoWrapper) loadFileMetadata(r metadataReader) (FileMetadata, error) 
 		if pos > commandSize || commandSize-pos < 8 {
 			return result, errors.New("truncated Mach-O load command")
 		}
-		cmd, length := order.Uint32(commands[pos:]), uint64(order.Uint32(commands[pos+4:]))
+		cmd, length := types.LoadCmd(order.Uint32(commands[pos:])), uint64(order.Uint32(commands[pos+4:]))
 		if length < 8 || length > commandSize-pos || length%4 != 0 {
 			return result, fmt.Errorf("invalid Mach-O load command size %d", length)
 		}
@@ -64,7 +64,7 @@ func (m *MachoWrapper) loadFileMetadata(r metadataReader) (FileMetadata, error) 
 		pos += length
 		minimum := func(n int) error {
 			if len(b) < n {
-				return fmt.Errorf("truncated Mach-O load command %#x", cmd)
+				return fmt.Errorf("truncated Mach-O load command %#x", uint32(cmd))
 			}
 			return nil
 		}
@@ -76,9 +76,9 @@ func (m *MachoWrapper) loadFileMetadata(r metadataReader) (FileMetadata, error) 
 			return r.add(&result, uint64(order.Uint32(b[offset:])), n, source)
 		}
 		switch cmd {
-		case 1, 0x19: // LC_SEGMENT, LC_SEGMENT_64
+		case types.LC_SEGMENT, types.LC_SEGMENT_64:
 			need := 56
-			if cmd == 0x19 {
+			if cmd == types.LC_SEGMENT_64 {
 				need = 72
 			}
 			if err := minimum(need); err != nil {
@@ -86,7 +86,7 @@ func (m *MachoWrapper) loadFileMetadata(r metadataReader) (FileMetadata, error) 
 			}
 			if string(bytes.TrimRight(b[8:24], "\x00")) == "__LINKEDIT" {
 				off, size := uint64(order.Uint32(b[32:])), uint64(order.Uint32(b[36:]))
-				if cmd == 0x19 {
+				if cmd == types.LC_SEGMENT_64 {
 					off, size = order.Uint64(b[40:]), order.Uint64(b[48:])
 				}
 				// The segment also contains alignment gaps. Only the explicit
@@ -95,14 +95,14 @@ func (m *MachoWrapper) loadFileMetadata(r metadataReader) (FileMetadata, error) 
 					return result, err
 				}
 			}
-		case 2: // LC_SYMTAB
+		case types.LC_SYMTAB:
 			if err := minimum(24); err != nil {
 				return result, err
 			}
 			if err := m.readSymbolMetadata(r, &result, order, is64, b); err != nil {
 				return result, err
 			}
-		case 0xb: // LC_DYSYMTAB
+		case types.LC_DYSYMTAB:
 			if err := minimum(80); err != nil {
 				return result, err
 			}
@@ -118,7 +118,7 @@ func (m *MachoWrapper) loadFileMetadata(r metadataReader) (FileMetadata, error) 
 					return result, err
 				}
 			}
-		case 0x22, 0x80000022: // LC_DYLD_INFO[_ONLY]
+		case types.LC_DYLD_INFO, types.LC_DYLD_INFO_ONLY:
 			if err := minimum(48); err != nil {
 				return result, err
 			}
@@ -127,17 +127,18 @@ func (m *MachoWrapper) loadFileMetadata(r metadataReader) (FileMetadata, error) 
 					return result, err
 				}
 			}
-		case 3, 0x1d, 0x1e, 0x26, 0x29, 0x2b, 0x2e, 0x80000033, 0x80000034:
-			// Symbol segments and linkedit_data_command payloads: code signature,
-			// split info, function starts, data-in-code, DRS, optimization hints,
-			// export trie and chained fixups. Their payloads need not be sections.
+		case types.LC_SYMSEG, types.LC_CODE_SIGNATURE, types.LC_SEGMENT_SPLIT_INFO,
+			types.LC_FUNCTION_STARTS, types.LC_DATA_IN_CODE, types.LC_DYLIB_CODE_SIGN_DRS,
+			types.LC_LINKER_OPTIMIZATION_HINT, types.LC_DYLD_EXPORTS_TRIE, types.LC_DYLD_CHAINED_FIXUPS:
+			// Symbol segments and linkedit_data_command payloads whose bytes
+			// need not live inside any Mach-O section.
 			if err := minimum(16); err != nil {
 				return result, err
 			}
 			if err := addPair(8, 1, "macho-linkedit-data"); err != nil {
 				return result, err
 			}
-		case 0x16: // LC_TWOLEVEL_HINTS
+		case types.LC_TWOLEVEL_HINTS:
 			if err := minimum(16); err != nil {
 				return result, err
 			}
@@ -183,7 +184,8 @@ func (m *MachoWrapper) readSymbolMetadata(r metadataReader, result *FileMetadata
 	for i := uint64(0); i < count; i++ {
 		b := symbols[i*stride : (i+1)*stride]
 		// Only N_SECT symbols define an address; N_STAB and N_INDR do not.
-		if b[4]&0xe0 != 0 || b[4]&0x0e != 0x0e || b[5] == 0 || int(b[5]) > len(m.file.Sections) {
+		ntype := types.NType(b[4])
+		if ntype&types.N_STAB != 0 || ntype&types.N_TYPE != types.N_SECT || b[5] == 0 || int(b[5]) > len(m.file.Sections) {
 			continue
 		}
 		target := m.file.Sections[b[5]-1]
@@ -194,13 +196,8 @@ func (m *MachoWrapper) readSymbolMetadata(r metadataReader, result *FileMetadata
 		if machoSectionShouldIgnore(target) || metadataDebugSection(target.Name) || value < target.Addr || value-target.Addr >= target.Size {
 			continue
 		}
-		var typ entity.AddrType
-		switch machoSectionType(target) {
-		case entity.SectionContentText:
-			typ = entity.AddrTypeText
-		case entity.SectionContentData:
-			typ = entity.AddrTypeData
-		default:
+		typ, ok := machoSectionAddrType(target)
+		if !ok {
 			continue
 		}
 		if err := r.check(uint64(target.Offset), target.Size); err != nil {

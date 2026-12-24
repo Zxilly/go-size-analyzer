@@ -5,7 +5,6 @@ import (
 	"debug/pe"
 	"errors"
 	"slices"
-	"strings"
 
 	"github.com/Zxilly/go-size-analyzer/internal/entity"
 )
@@ -57,23 +56,17 @@ func (p *PeWrapper) LoadSymbols(marker func(name string, addr uint64, size uint6
 	addrs := make([]uint64, 0)
 
 	for _, s := range peSyms {
-		const (
-			text = 0x20
-			data = 0x40
-		)
-
 		sect := p.file.Sections[s.SectionNumber-1]
-		ch := sect.Characteristics
 
-		a := uint64(s.Value) + p.imageBase + uint64(sect.VirtualAddress)
+		base := p.imageBase + uint64(sect.VirtualAddress)
+		backed := peBacking(sect)
+		if base < p.imageBase || backed > ^uint64(0)-base || uint64(s.Value) > backed || backed == 0 {
+			continue
+		}
+		a := base + uint64(s.Value)
 
-		var typ entity.AddrType
-		switch {
-		case ch&text != 0:
-			typ = entity.AddrTypeText
-		case ch&data != 0:
-			typ = entity.AddrTypeData
-		default:
+		typ, ok := peSectionAddrType(sect)
+		if !ok {
 			continue // not text/data, skip
 		}
 
@@ -81,7 +74,7 @@ func (p *PeWrapper) LoadSymbols(marker func(name string, addr uint64, size uint6
 			Name: s.Name,
 			Addr: a,
 			Typ:  typ,
-			End:  p.imageBase + uint64(sect.VirtualAddress) + uint64(min(sect.Size, sect.VirtualSize)),
+			End:  base + backed,
 		})
 
 		addrs = append(addrs, a)
@@ -120,11 +113,37 @@ func (p *PeWrapper) LoadSymbols(marker func(name string, addr uint64, size uint6
 	return nil
 }
 
+func peVirtualSize(s *pe.Section) uint64 {
+	if s.VirtualSize == 0 {
+		return uint64(s.Size)
+	}
+	return uint64(s.VirtualSize)
+}
+
+func peBacking(s *pe.Section) uint64 {
+	if s.Offset == 0 || (s.Characteristics&pe.IMAGE_SCN_CNT_UNINITIALIZED_DATA != 0 &&
+		s.Characteristics&(pe.IMAGE_SCN_CNT_INITIALIZED_DATA|pe.IMAGE_SCN_CNT_CODE) == 0) {
+		return 0
+	}
+	return min(uint64(s.Size), peVirtualSize(s))
+}
+
+func peSectionAddrType(s *pe.Section) (entity.AddrType, bool) {
+	switch {
+	case s.Characteristics&pe.IMAGE_SCN_CNT_CODE != 0:
+		return entity.AddrTypeText, true
+	case s.Characteristics&pe.IMAGE_SCN_CNT_INITIALIZED_DATA != 0:
+		return entity.AddrTypeData, true
+	default:
+		return entity.AddrTypeUnknown, false
+	}
+}
+
 func peSectionType(s *pe.Section) entity.SectionContentType {
 	switch s.Name {
 	case ".text":
 		return entity.SectionContentText
-	case ".rdata", ".data":
+	case ".rdata", ".data", ".bss":
 		return entity.SectionContentData
 	default:
 		return entity.SectionContentOther
@@ -135,19 +154,28 @@ func (p *PeWrapper) LoadSections() *entity.Store {
 	ret := entity.NewStore()
 	var names sectionNames
 	for _, s := range p.file.Sections {
-		d := strings.HasPrefix(s.Name, ".debug_") || strings.HasPrefix(s.Name, ".zdebug_")
+		d := isDotDebugSection(s.Name)
 
 		name := names.unique(s.Name)
+		size := peVirtualSize(s)
+		base := p.imageBase + uint64(s.VirtualAddress)
+		if base < p.imageBase || size > ^uint64(0)-base {
+			continue
+		}
+		raw := uint64(s.Size)
+		if peBacking(s) == 0 {
+			raw = 0
+		}
 
 		ret.Sections[name] = &entity.Section{
 			Name:         name,
-			Size:         uint64(s.VirtualSize),
-			FileSize:     uint64(s.Size),
+			Size:         size,
+			FileSize:     raw,
 			Offset:       uint64(s.Offset),
-			End:          uint64(s.Offset + s.Size),
-			Addr:         p.imageBase + uint64(s.VirtualAddress),
-			AddrEnd:      p.imageBase + uint64(s.VirtualAddress+s.VirtualSize),
-			OnlyInMemory: false, // pe file didn't have an only-in-memory section
+			End:          uint64(s.Offset) + raw,
+			Addr:         base,
+			AddrEnd:      base + size,
+			OnlyInMemory: raw == 0,
 			Debug:        d,
 			ContentType:  peSectionType(s),
 		}
@@ -159,15 +187,18 @@ func (p *PeWrapper) ReadAddr(addr, size uint64) ([]byte, error) {
 	if addr < p.imageBase || size > ^uint64(0)-addr {
 		return nil, ErrAddrNotFound
 	}
+	if size == 0 {
+		return nil, nil
+	}
 	addr -= p.imageBase
 	for _, sect := range p.file.Sections {
 		start := uint64(sect.VirtualAddress)
-		if start <= addr && addr-start <= uint64(sect.Size) && size <= uint64(sect.Size)-(addr-start) {
-			data := make([]byte, size)
-			if _, err := sect.ReadAt(data, int64(addr-uint64(sect.VirtualAddress))); err != nil {
-				return nil, err
+		if addr >= start && addr-start < peVirtualSize(sect) {
+			delta, backed := addr-start, peBacking(sect)
+			if delta >= backed || size > backed-delta {
+				return nil, ErrAddrNotFound
 			}
-			return data, nil
+			return readBacked(sect.ReaderAt, uint64(sect.Offset), delta, size)
 		}
 	}
 	return nil, ErrAddrNotFound

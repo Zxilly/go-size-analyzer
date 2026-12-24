@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"slices"
 	"strings"
 
 	"github.com/ZxillyFork/gore"
 	"github.com/blacktop/go-macho"
+	"github.com/blacktop/go-macho/pkg/fixupchains"
 	"github.com/blacktop/go-macho/types"
 
 	"github.com/Zxilly/go-size-analyzer/internal/entity"
@@ -23,79 +25,23 @@ type MachoWrapper struct {
 	BinaryPath     string // Set only for local files with possible .dSYM companions.
 	file           *macho.File
 	chainedFixedUp bool
-	memOnly        []addrRange // sorted, merged memory-only ranges (zerofill/bss)
+	base           uint64
+	fixups         fixupchains.DyldChainedFixups
+	selfBinds      map[string]uint64
+	formats        []segmentFormat
+	memOnly        []addrInterval // sorted, merged memory-only ranges (zerofill/bss)
 }
 
 var _ RawFileWrapper = (*MachoWrapper)(nil)
 
-type addrRange struct{ start, end uint64 }
-
-func mergeRanges(rs []addrRange) []addrRange {
-	if len(rs) == 0 {
-		return rs
-	}
-	slices.SortFunc(rs, func(a, b addrRange) int {
-		switch {
-		case a.start < b.start:
-			return -1
-		case a.start > b.start:
-			return 1
-		default:
-			if a.end < b.end {
-				return -1
-			}
-			if a.end > b.end {
-				return 1
-			}
-			return 0
-		}
-	})
-	out := rs[:0]
-	cur := rs[0]
-	for i := 1; i < len(rs); i++ {
-		r := rs[i]
-		if r.start <= cur.end { // overlap or touch
-			if r.end > cur.end {
-				cur.end = r.end
-			}
-			continue
-		}
-		out = append(out, cur)
-		cur = r
-	}
-	out = append(out, cur)
-	return out
-}
-
-func contains(r addrRange, addr, size uint64) bool {
-	return r.start <= addr && addr+size <= r.end
+type segmentFormat struct {
+	addr, size uint64
+	format     fixupchains.DCPtrKind
 }
 
 // isMemOnly reports whether [addr, addr+size) lies entirely in a memory-only range.
 func (m *MachoWrapper) isMemOnly(addr, size uint64) bool {
-	if len(m.memOnly) == 0 || size == 0 {
-		return false
-	}
-	// Binary search by start; candidate container can only be the previous one.
-	i, _ := slices.BinarySearchFunc(m.memOnly, addr, func(r addrRange, v uint64) int {
-		if r.start <= v {
-			if r.start == v {
-				return 0
-			}
-			return -1
-		}
-		return 1
-	})
-	if i > 0 {
-		if contains(m.memOnly[i-1], addr, size) {
-			return true
-		}
-	}
-	// If BinarySearchFunc found exact start, i points to first >= addr; check that as well.
-	if i < len(m.memOnly) && contains(m.memOnly[i], addr, size) {
-		return true
-	}
-	return false
+	return containsAddrInterval(m.memOnly, addr, size)
 }
 
 func NewMachoWrapper(f *macho.File) *MachoWrapper {
@@ -103,32 +49,98 @@ func NewMachoWrapper(f *macho.File) *MachoWrapper {
 		file:           f,
 		chainedFixedUp: f.HasDyldChainedFixups(),
 	}
+	if w.chainedFixedUp {
+		// Slot-based go-macho reads change PointerFormat. Keep a private
+		// snapshot after DyldChainedFixups has parsed starts and imports.
+		dcf, err := f.DyldChainedFixups()
+		if err != nil {
+			slog.Warn("Failed to parse Mach-O chained fixups; leaving raw pointers unresolved", "error", err)
+		} else if dcf != nil {
+			w.base = f.GetBaseAddress()
+			w.fixups = *dcf
+			w.fixups.Imports = slices.Clone(dcf.Imports)
+			for i, seg := range f.Segments() {
+				if i >= len(dcf.Starts) {
+					break
+				}
+				format := dcf.Starts[i].PointerFormat
+				if format != 0 && format != w.fixups.PointerFormat {
+					w.formats = append(w.formats, segmentFormat{seg.Addr, seg.Memsz, format})
+				}
+			}
+			for _, imp := range dcf.Imports {
+				if imp.LibOrdinal() == types.BIND_SPECIAL_DYLIB_SELF {
+					if w.selfBinds == nil {
+						w.selfBinds = make(map[string]uint64)
+					}
+					if addr, err := f.FindSymbolAddress(imp.Name); err == nil {
+						w.selfBinds[imp.Name] = addr
+					}
+				}
+			}
+		}
+	}
 	// Precompute memory-only ranges (zerofill/bss/offset==0) for fast checks.
-	ranges := make([]addrRange, 0)
+	ranges := make([]addrInterval, 0)
 	for _, s := range f.Sections {
-		if s.Size == 0 {
+		if s.Size == 0 || s.Size > ^uint64(0)-s.Addr {
 			continue
 		}
 		if machoSectionShouldIgnore(s) {
-			ranges = append(ranges, addrRange{start: s.Addr, end: s.Addr + s.Size})
+			ranges = append(ranges, addrInterval{start: s.Addr, end: s.Addr + s.Size})
 		}
 	}
-	w.memOnly = mergeRanges(ranges)
+	w.memOnly = mergeAddrIntervals(ranges)
 	return w
 }
 
-func (m *MachoWrapper) SlidePointer(addr uint64) uint64 {
-	if !m.chainedFixedUp {
-		return addr
-	}
-	return m.file.SlidePointer(addr) + m.file.GetBaseAddress()
+func (m *MachoWrapper) HasChainedFixups() bool { return m.chainedFixedUp }
+
+// SlidePointer accepts stored bits, never a previously resolved address.
+func (m *MachoWrapper) SlidePointer(raw uint64) uint64 {
+	return m.decodePointer(&m.fixups, raw)
 }
 
+func (m *MachoWrapper) SlidePointerAt(raw, slot uint64) uint64 {
+	for _, seg := range m.formats {
+		if slot >= seg.addr && slot-seg.addr < seg.size {
+			decoder := m.fixups
+			decoder.PointerFormat = seg.format
+			return m.decodePointer(&decoder, raw)
+		}
+	}
+	return m.SlidePointer(raw)
+}
+
+func (m *MachoWrapper) decodePointer(decoder *fixupchains.DyldChainedFixups, raw uint64) uint64 {
+	if raw == 0 || decoder.PointerFormat == 0 {
+		return raw
+	}
+	// IsRebase normalizes both absolute and offset encodings to offsets.
+	if target, ok := decoder.IsRebase(raw, m.base); ok {
+		return m.base + target
+	}
+	// IsBind's EnsureImports is read-only on our fully parsed snapshot.
+	if bind, addend, ok := decoder.IsBind(raw); ok && bind.LibOrdinal() == types.BIND_SPECIAL_DYLIB_SELF {
+		if addr, found := m.selfBinds[bind.Name]; found {
+			return addr + uint64(addend)
+		}
+		return 0
+	}
+	return raw
+}
+
+const machoDWARFBudget = 1 << 30
+
 func readMachoDWARFSection(reader io.ReaderAt, s *types.Section) ([]byte, error) {
+	return readMachoDWARFLimited(reader, s, machoDWARFBudget)
+}
+
+func readMachoDWARFLimited(reader io.ReaderAt, s *types.Section, remaining uint64) ([]byte, error) {
 	// DWARF sections may have no virtual-memory backing after external
 	// linking. Section.Data reads through VM addresses in go-macho, so
 	// use the section's physical file range instead.
-	if s.Size > uint64(math.MaxInt64)-uint64(s.Offset) {
+	if s.Size > machoDWARFBudget || s.Size > uint64(math.MaxInt64)-uint64(s.Offset) {
 		return nil, fmt.Errorf("DWARF section %s exceeds the file-offset range", s.Name)
 	}
 	b, err := io.ReadAll(io.NewSectionReader(reader, int64(s.Offset), int64(s.Size)))
@@ -141,10 +153,7 @@ func readMachoDWARFSection(reader io.ReaderAt, s *types.Section) ([]byte, error)
 
 	if len(b) >= 12 && string(b[:4]) == "ZLIB" {
 		dlen := binary.BigEndian.Uint64(b[4:12])
-		// A generous per-section limit protects both native and browser
-		// analysis from hostile expansion without trusting the ZLIB header.
-		const maxDWARFSectionSize = 1 << 30
-		if dlen > maxDWARFSectionSize {
+		if dlen > remaining {
 			return nil, fmt.Errorf("Mach-O DWARF section %q exceeds decompression limit", s.Name)
 		}
 		r, err := zlib.NewReader(bytes.NewBuffer(b[12:]))
@@ -163,6 +172,8 @@ func readMachoDWARFSection(reader io.ReaderAt, s *types.Section) ([]byte, error)
 			return nil, fmt.Errorf("Mach-O DWARF section %q has incorrect decompressed size", s.Name)
 		}
 		b = dbuf
+	} else if s.Size > remaining {
+		return nil, fmt.Errorf("Mach-O DWARF section %q exceeds decompression limit", s.Name)
 	}
 	return b, nil
 }
@@ -183,6 +194,10 @@ func (m *MachoWrapper) DWARF() (*dwarf.Data, error) {
 }
 
 func machoDWARF(file *macho.File) (*dwarf.Data, error) {
+	return machoDWARFWithBudget(file, machoDWARFBudget)
+}
+
+func machoDWARFWithBudget(file *macho.File, remaining uint64) (*dwarf.Data, error) {
 	dwarfSuffix := func(s *types.Section) string {
 		name := s.Name
 		var prefix int
@@ -212,17 +227,21 @@ func machoDWARF(file *macho.File) (*dwarf.Data, error) {
 	// are the ones the debug/dwarf package uses.
 	// Don't bother loading others.
 	dat := map[string][]byte{"abbrev": nil, "info": nil, "str": nil, "line": nil, "ranges": nil}
+	seen := make(map[string]bool)
+	var extra []string
 	for _, s := range file.Sections {
 		suffix := dwarfSuffix(s)
-		if suffix == "" {
+		if suffix == "" || seen[suffix] {
 			continue
 		}
-		if _, ok := dat[suffix]; !ok {
-			continue
-		}
-		b, err := readMachoDWARFSection(file, s)
+		seen[suffix] = true
+		b, err := readMachoDWARFLimited(file, s, remaining)
 		if err != nil {
 			return nil, err
+		}
+		remaining -= uint64(len(b))
+		if _, ok := dat[suffix]; !ok {
+			extra = append(extra, suffix)
 		}
 		dat[suffix] = b
 	}
@@ -231,27 +250,11 @@ func machoDWARF(file *macho.File) (*dwarf.Data, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	// Look for DWARF4 .debug_types sections and DWARF5 sections.
-	for i, s := range file.Sections {
-		suffix := dwarfSuffix(s)
-		if suffix == "" {
-			continue
-		}
-		if _, ok := dat[suffix]; ok {
-			// Already handled.
-			continue
-		}
-
-		b, err := readMachoDWARFSection(file, s)
-		if err != nil {
-			return nil, err
-		}
-
+	for _, suffix := range extra {
 		if suffix == "types" {
-			err = d.AddTypes(fmt.Sprintf("types-%d", i), b)
+			err = d.AddTypes("types", dat[suffix])
 		} else {
-			err = d.AddSection(".debug_"+suffix, b)
+			err = d.AddSection(".debug_"+suffix, dat[suffix])
 		}
 		if err != nil {
 			return nil, err
@@ -266,14 +269,12 @@ func (m *MachoWrapper) LoadSymbols(marker func(name string, addr uint64, size ui
 		return ErrNoSymbolTable
 	}
 
-	const stabTypeMask = 0xe0
-
 	syms := make([]macho.Symbol, 0)
 	for _, s := range m.file.Symtab.Syms {
 		if ignoreSymbols.Contains(s.Name) {
 			continue
 		}
-		if s.Type&stabTypeMask != 0 {
+		if types.NType(s.Type)&types.N_STAB != 0 {
 			continue // skip stab debug info
 		}
 
@@ -299,19 +300,11 @@ func (m *MachoWrapper) LoadSymbols(marker func(name string, addr uint64, size ui
 			continue // unknown
 		}
 
-		typ := entity.AddrTypeUnknown
 		if int(s.Sect) > len(m.file.Sections) {
 			continue // broken index
 		}
 		sect := m.file.Sections[s.Sect-1]
-
-		switch machoSectionType(sect) {
-		case entity.SectionContentData:
-			typ = entity.AddrTypeData
-		case entity.SectionContentText:
-			typ = entity.AddrTypeText
-		default:
-		}
+		typ, _ := machoSectionAddrType(sect)
 
 		if machoSectionShouldIgnore(sect) {
 			continue // bss section, skip
@@ -340,11 +333,26 @@ func (m *MachoWrapper) LoadSymbols(marker func(name string, addr uint64, size ui
 	return nil
 }
 
+func machoCompilerMetadata(name string) bool {
+	return strings.HasPrefix(name, "__go_") || name == "__gopclntab" || name == "__gosymtab" || name == "__typelink" || name == "__itablink"
+}
+
+func machoSectionAddrType(s *types.Section) (entity.AddrType, bool) {
+	switch machoSectionType(s) {
+	case entity.SectionContentText:
+		return entity.AddrTypeText, true
+	case entity.SectionContentData:
+		return entity.AddrTypeData, true
+	default:
+		return entity.AddrTypeUnknown, false
+	}
+}
+
 func machoSectionType(s *types.Section) entity.SectionContentType {
 	switch {
 	case s.Name == "__text":
 		return entity.SectionContentText
-	case strings.HasPrefix(s.Name, "__go_") || s.Name == "__gopclntab" || s.Name == "__gosymtab" || s.Name == "__const" || s.Name == "__cstring" || s.Name == "__typelink" || s.Name == "__itablink":
+	case machoCompilerMetadata(s.Name) || s.Name == "__const" || s.Name == "__cstring":
 		return entity.SectionContentData
 	case strings.HasSuffix(s.Name, "bss") || strings.Contains(s.Name, "data"):
 		return entity.SectionContentData
@@ -362,7 +370,7 @@ func (m *MachoWrapper) LoadSections() *entity.Store {
 			continue
 		}
 
-		d := strings.HasPrefix(s.Name, "__debug_") || strings.HasPrefix(s.Name, "__zdebug_")
+		d := isMachoDebugSection(s.Name)
 
 		if machoSectionShouldIgnore(s) {
 			name := names.unique(s.Name)
@@ -405,11 +413,8 @@ func machoSectionShouldIgnore(sect *types.Section) bool {
 		return true
 	}
 
-	const sZeroFill = 0x1
-	const sGBZeroFill = 0xc
-	const sThreadLocalZeroFill = 0x12
-	sectionType := sect.Flags & 0xff
-	return sectionType == sZeroFill || sectionType == sGBZeroFill || sectionType == sThreadLocalZeroFill
+	sectionType := sect.Flags & types.SectionType
+	return sectionType == types.Zerofill || sectionType == types.GbZerofill || sectionType == types.ThreadLocalZerofill
 }
 
 func (m *MachoWrapper) ReadAddr(addr, size uint64) ([]byte, error) {
@@ -447,21 +452,7 @@ func (m *MachoWrapper) ReadAddr(addr, size uint64) ([]byte, error) {
 	if err != nil || off != expectedOffset || off > math.MaxInt64 || size > math.MaxInt64-off {
 		return nil, ErrAddrNotFound
 	}
-	// Segment lengths are also untrusted: reject truncated physical backing
-	// with a one-byte probe before making the requested allocation.
-	var last [1]byte
-	if n, err := m.file.ReadAt(last[:], int64(off+size-1)); n != 1 || err != nil {
-		return nil, ErrAddrNotFound
-	}
-	b := make([]byte, size)
-	n, err := m.file.ReadAt(b, int64(off))
-	if err != nil {
-		return nil, err
-	}
-	if n != len(b) {
-		return nil, io.ErrUnexpectedEOF
-	}
-	return b, nil
+	return readBacked(m.file, 0, off, size)
 }
 
 func (m *MachoWrapper) Text(_ uint64) (textStart uint64, text []byte, err error) {

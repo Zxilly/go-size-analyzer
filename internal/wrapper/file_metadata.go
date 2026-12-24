@@ -36,23 +36,59 @@ type FileMetadata struct {
 // LoadFileMetadata reads native metadata with physical file bounds. A malformed
 // table returns no claims; callers may retain their existing section analysis.
 func LoadFileMetadata(w RawFileWrapper, reader io.ReaderAt, size uint64) (FileMetadata, error) {
-	r := metadataReader{reader, size}
-	var result FileMetadata
-	var err error
-	switch f := w.(type) {
-	case *ElfWrapper:
-		result, err = f.loadFileMetadata(r)
-	case *PeWrapper:
-		result, err = f.loadFileMetadata(r)
-	case *MachoWrapper:
-		result, err = f.loadFileMetadata(r)
-	default:
-		return FileMetadata{}, nil
-	}
+	result, err := LoadPartialFileMetadata(w, reader, size)
 	if err != nil {
 		return FileMetadata{}, err
 	}
 	return result, nil
+}
+
+// LoadPartialFileMetadata retains individually validated ranges and records
+// when a later table or record fails. The caller must report the error.
+func LoadPartialFileMetadata(w RawFileWrapper, reader io.ReaderAt, size uint64) (FileMetadata, error) {
+	r := metadataReader{reader, size}
+	switch f := w.(type) {
+	case *ElfWrapper:
+		return f.loadFileMetadata(r)
+	case *PeWrapper:
+		return f.loadFileMetadata(r)
+	case *MachoWrapper:
+		return f.loadFileMetadata(r)
+	default:
+		return FileMetadata{}, nil
+	}
+}
+
+func readFullAt(r io.ReaderAt, buf []byte, off int64) error {
+	n, err := r.ReadAt(buf, off)
+	if n == len(buf) && err == io.EOF {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if n != len(buf) {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+
+// ReaderAt offsets are relative to the segment for ELF/PE. Check the
+// absolute file range too, before probing its last byte and allocating.
+func readBacked(r io.ReaderAt, base, off, size uint64) ([]byte, error) {
+	if r == nil || size == 0 || size > uint64(^uint(0)>>1) || base > math.MaxInt64 ||
+		off > math.MaxInt64-base || size > math.MaxInt64-base-off {
+		return nil, ErrAddrNotFound
+	}
+	var last [1]byte
+	if readFullAt(r, last[:], int64(off+size-1)) != nil {
+		return nil, ErrAddrNotFound
+	}
+	b := make([]byte, size)
+	if err := readFullAt(r, b, int64(off)); err != nil {
+		return nil, err
+	}
+	return b, nil
 }
 
 type metadataReader struct {
@@ -81,12 +117,8 @@ func (r metadataReader) read(off, size uint64) ([]byte, error) {
 	if r.reader == nil {
 		return nil, errors.New("missing metadata reader")
 	}
-	n, err := r.reader.ReadAt(data, int64(off))
-	if err != nil {
+	if err := readFullAt(r.reader, data, int64(off)); err != nil {
 		return nil, err
-	}
-	if n != len(data) {
-		return nil, io.ErrUnexpectedEOF
 	}
 	return data, nil
 }
@@ -129,7 +161,14 @@ func metadataSymbolName(name string) bool {
 	return name != "" && name != GoStringSymbol && !ignoreSymbols.Contains(name)
 }
 
+func isDotDebugSection(name string) bool {
+	return strings.HasPrefix(name, ".debug_") || strings.HasPrefix(name, ".zdebug_")
+}
+
+func isMachoDebugSection(name string) bool {
+	return strings.HasPrefix(name, "__debug_") || strings.HasPrefix(name, "__zdebug_")
+}
+
 func metadataDebugSection(name string) bool {
-	return strings.HasPrefix(name, ".debug_") || strings.HasPrefix(name, ".zdebug_") ||
-		strings.HasPrefix(name, "__debug_") || strings.HasPrefix(name, "__zdebug_")
+	return isDotDebugSection(name) || isMachoDebugSection(name)
 }

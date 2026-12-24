@@ -4,9 +4,6 @@ import (
 	"debug/elf"
 	"errors"
 	"fmt"
-	"strings"
-
-	"github.com/Zxilly/go-size-analyzer/internal/entity"
 )
 
 func (e *ElfWrapper) loadFileMetadata(r metadataReader) (FileMetadata, error) {
@@ -125,13 +122,8 @@ func (e *ElfWrapper) loadFileMetadata(r metadataReader) (FileMetadata, error) {
 			if target.Type == elf.SHT_NOBITS || target.Flags&elf.SHF_COMPRESSED != 0 || metadataDebugSection(target.Name) || value < target.Addr || value-target.Addr >= target.FileSize {
 				continue
 			}
-			var typ entity.AddrType
-			switch target.Flags & (elf.SHF_WRITE | elf.SHF_ALLOC | elf.SHF_EXECINSTR) {
-			case elf.SHF_ALLOC | elf.SHF_EXECINSTR:
-				typ = entity.AddrTypeText
-			case elf.SHF_ALLOC, elf.SHF_ALLOC | elf.SHF_WRITE:
-				typ = entity.AddrTypeData
-			default:
+			typ, ok := elfSectionAddrType(target)
+			if !ok {
 				continue
 			}
 			if err := r.check(target.Offset, target.FileSize); err != nil {
@@ -151,8 +143,4 @@ func (e *ElfWrapper) loadFileMetadata(r metadataReader) (FileMetadata, error) {
 		}
 	}
 	return result, nil
-}
-
-func elfCompilerMetadata(name string) bool {
-	return strings.HasPrefix(name, ".go.") || name == ".gopclntab" || name == ".gosymtab" || name == ".typelink" || name == ".itablink"
 }

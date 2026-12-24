@@ -143,13 +143,8 @@ func (e *ElfWrapper) LoadSymbols(marker func(name string, addr uint64, size uint
 			continue
 		}
 		sect := e.file.Sections[i]
-		var typ entity.AddrType
-		switch sect.Flags & (elf.SHF_WRITE | elf.SHF_ALLOC | elf.SHF_EXECINSTR) {
-		case elf.SHF_ALLOC | elf.SHF_EXECINSTR:
-			typ = entity.AddrTypeText
-		case elf.SHF_ALLOC, elf.SHF_ALLOC | elf.SHF_WRITE:
-			typ = entity.AddrTypeData
-		default:
+		typ, ok := elfSectionAddrType(sect)
+		if !ok {
 			continue // wtf?
 		}
 
@@ -157,6 +152,21 @@ func (e *ElfWrapper) LoadSymbols(marker func(name string, addr uint64, size uint
 	}
 
 	return nil
+}
+
+func elfSectionAddrType(s *elf.Section) (entity.AddrType, bool) {
+	switch s.Flags & (elf.SHF_WRITE | elf.SHF_ALLOC | elf.SHF_EXECINSTR) {
+	case elf.SHF_ALLOC | elf.SHF_EXECINSTR:
+		return entity.AddrTypeText, true
+	case elf.SHF_ALLOC, elf.SHF_ALLOC | elf.SHF_WRITE:
+		return entity.AddrTypeData, true
+	default:
+		return entity.AddrTypeUnknown, false
+	}
+}
+
+func elfCompilerMetadata(name string) bool {
+	return strings.HasPrefix(name, ".go.") || name == ".gopclntab" || name == ".gosymtab" || name == ".typelink" || name == ".itablink"
 }
 
 func elfSectionType(s *elf.Section) entity.SectionContentType {
@@ -167,7 +177,7 @@ func elfSectionType(s *elf.Section) entity.SectionContentType {
 	// .data.rel.ro / .data.rel.ro.local — all hold runtime-visible data
 	// (type descriptors, string literals, etc.) that symbol analysis
 	// legitimately indexes into.
-	case s.Name == ".gopclntab" || strings.HasPrefix(s.Name, ".go.") || strings.HasSuffix(s.Name, "bss") || strings.Contains(s.Name, "data"):
+	case elfCompilerMetadata(s.Name) || strings.HasSuffix(s.Name, "bss") || strings.Contains(s.Name, "data"):
 		return entity.SectionContentData
 	default:
 		return entity.SectionContentOther
@@ -185,7 +195,7 @@ func (e *ElfWrapper) LoadSections() *entity.Store {
 		}
 
 		// check if debug
-		d := strings.HasPrefix(s.Name, ".debug_") || strings.HasPrefix(s.Name, ".zdebug_")
+		d := isDotDebugSection(s.Name)
 
 		name := names.unique(s.Name)
 
@@ -231,9 +241,17 @@ func (e *ElfWrapper) ReadAddr(addr, size uint64) ([]byte, error) {
 		if prog.Type != elf.PT_LOAD {
 			continue
 		}
-		if prog.Vaddr <= addr && addr-prog.Vaddr <= prog.Filesz && size <= prog.Filesz-(addr-prog.Vaddr) {
-			data := make([]byte, size)
-			if _, err := prog.ReadAt(data, int64(addr-prog.Vaddr)); err != nil {
+		if addr < prog.Vaddr {
+			continue
+		}
+		delta := addr - prog.Vaddr
+		if delta < max(prog.Filesz, prog.Memsz) {
+			if delta >= prog.Filesz || size > prog.Filesz-delta ||
+				(prog.Memsz != 0 && (delta >= prog.Memsz || size > prog.Memsz-delta)) {
+				return nil, ErrAddrNotFound
+			}
+			data, err := readBacked(prog.ReaderAt, prog.Off, delta, size)
+			if err != nil {
 				return nil, err
 			}
 			e.applyRelocations(data, addr)
@@ -267,7 +285,7 @@ func (e *ElfWrapper) applyRelocations(data []byte, baseAddr uint64) {
 	})
 	for ; i < len(e.relocs) && e.relocs[i].offset < end; i++ {
 		r := e.relocs[i]
-		if r.offset+uint64(ptrSize) > end {
+		if uint64(ptrSize) > end-r.offset {
 			break
 		}
 		off := r.offset - baseAddr
@@ -294,8 +312,10 @@ func (e *ElfWrapper) Text(fileSize uint64) (textStart uint64, text []byte, err e
 		sect.Size == sect.FileSize && sect.Size >= 10<<20 && sect.Size <= uint64(^uint(0)>>1) &&
 		sect.Offset <= fileSize && sect.Size <= fileSize-sect.Offset {
 		text = make([]byte, sect.Size)
-		_, err = sect.ReadAt(text, 0)
-		return textStart, text, err
+		if err := readFullAt(sect.ReaderAt, text, 0); err != nil {
+			return textStart, nil, err
+		}
+		return textStart, text, nil
 	}
 	text, err = sect.Data()
 	return textStart, text, err
