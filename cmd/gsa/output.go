@@ -91,6 +91,7 @@ func prepareOutputs(specs []outputSpec) error {
 	}
 	return openOutputs(specs)
 }
+
 func openOutputs(specs []outputSpec) error {
 	for i := range specs {
 		s := &specs[i]

@@ -31,6 +31,33 @@ Enables the `cpu` profiler to collect information for profile-guided optimizatio
 
 Activate all profilers while running integration tests.
 
+### Adding an analysis pass
+
+Each call to `internal.Analyze` owns a `KnownInfo`, its package tree and its
+address indexes. The native and WebAssembly entry points in `internal/analyze.go`
+select the platform-specific steps. Keep dependencies visible in call order.
+
+| Phase | Where to add work | State available |
+| --- | --- | --- |
+| Load | `knowninfo.LoadGoreInfo` | Section map, version, package and function discovery. Type decoding may overlap package loading. |
+| Metadata | `runMetadataPasses` in `internal/passes.go` | Platform symbols when available. Type ownership and PCLN metadata must be complete before scanning instructions. |
+| Instructions | `knowninfo.Disasm` or `AnalyzeWasmStrings` | Read-only lookup tables for workers. The consumer validates references and records claims. |
+| Attribution | `finishAttribution` | Resolve shared users and runtime records before finalizing the package tree. Release parser caches when all owners are known. |
+| Accounting | `BuildFileCoverage` | Map claims to physical byte ranges. Preserve distinct definition and reference evidence, including metadata for package totals. |
+
+Use `k.workers(limit)` for per-input parallelism. Keep a serial path and bound
+both in-flight batches and worker-local caches. Apply order-sensitive results
+in source order, as in `decodePclnEntries`. When completion order can vary,
+resolve conflicting evidence and capacity limits deterministically. Join workers
+on errors before releasing their reader. Shared descriptor checks can use
+`validDescriptorRange` and `decodeAndLink` in `internal/disasm`. Each check
+still defines its own candidate filter, proof budget and indirect-branch policy.
+
+Run `go test -race -run TestParallelAnalyzeNative ./internal` to compare
+concurrent analyses with the serial result, including coverage, owner sizes
+and per-function evidence. Measure the CLI separately from extraction
+benchmarks, which do not include reporting or the entire worker pipeline.
+
 ### Tests
 
 #### Unit Tests
