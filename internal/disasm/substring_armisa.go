@@ -100,6 +100,10 @@ func substringLowerARM(ins uint32, pc uint64) substringOp {
 		return substringOp{kind: substringAnd, dst: rd, src: rn, other: rm, scale: 1 << (ins >> 10 & 63)}
 	case ins&0xfffffc00 == 0x937ffc00: // ASR $63
 		return substringOp{kind: substringSign, dst: rd, src: rn}
+	case ins&0xffff0000 == 0xd3400000 && ins>>10&63 <= 31: // UBFX from bit zero
+		return substringOp{kind: substringScaleLow, dst: rd, src: rn, scale: 1, imm: 1 << (1 + ins>>10&63)}
+	case ins&0xffc00000 == 0xd3400000 && ins>>16&63 >= 58 && ins>>10&63 <= 31: // UBFIZ
+		return substringOp{kind: substringScaleLow, dst: rd, src: rn, scale: 1 << (64 - ins>>16&63), imm: 1 << (1 + ins>>10&63)}
 	case ins&0x7f800000 == 0x52800000 && (ins>>31 == 1 || ins>>22&1 == 0): // MOVZ
 		return substringOp{kind: substringConst, dst: rd, imm: uint64(ins>>5&0xffff) << ((ins >> 21 & 3) * 16)}
 	case ins&0x7f8003e0 == 0x320003e0 && rd != 0: // MOV bitmask immediate

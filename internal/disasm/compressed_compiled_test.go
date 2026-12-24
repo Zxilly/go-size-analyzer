@@ -19,12 +19,14 @@ const compressedProgram = `package main
 import "os"
 
 type pair struct{ a, b uint64 }
+type record struct{ a, b uint16; tag byte }
 
 var (
 	letters = [6214]byte{1, 2, 3}
 	folding = [1650]rune{1, 2, 3}
 	pairs   = [300]pair{{1, 2}}
 	small   = [40]rune{1, 2, 3}
+	records = [359]record{{1,2,3}}
 	dynamic = []rune{1, 2, 3}
 	counts  = "\x01\x02\x01"
 	byRune  = map[rune][]rune{}
@@ -55,6 +57,9 @@ func bytes(name string) {
 func wide(lo, hi int) []pair { return pairs[lo:hi] }
 
 //go:noinline
+func packed(lo, hi uint16) []record { return records[lo:hi] }
+
+//go:noinline
 func two(lo, hi int) ([]rune, []rune) { return folding[lo:hi], small[lo:hi] }
 
 //go:noinline
@@ -74,6 +79,7 @@ func bounded(lo, hi int) []rune {
 func main() {
 	n := len(os.Args)
 	spilled()
+	println(len(packed(uint16(n), uint16(n+1))))
 	bytes("name")
 	a, b := two(n, n+1)
 	println(len(byRune), len(byName), len(wide(n, n+1)), len(a), len(b), len(variable(n, n+1)), len(pointer(&folding, n, n+1)), len(bounded(n, n+1)))
@@ -82,6 +88,7 @@ func main() {
 
 func TestCompilerCompressedTables(t *testing.T) {
 	want := map[string]map[string]uint64{
+		"main.packed":  {"main.records": 2154},
 		"main.spilled": {"main.folding": 6600}, "main.bytes": {"main.letters": 6214}, "main.wide": {"main.pairs": 4800},
 		"main.two":      {"main.folding": 6600, "main.small": 160},
 		"main.variable": {}, "main.pointer": {}, "main.bounded": {},

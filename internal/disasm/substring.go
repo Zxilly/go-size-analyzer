@@ -83,21 +83,22 @@ type substringOp struct {
 }
 
 const (
-	substringOther   uint8 = iota // dst and pair become unknown
-	substringReset                // calls, returns and anything not modeled
-	substringJump                 // unconditional
-	substringBranch               // conditional
-	substringConst                // dst = imm
-	substringAddress              // dst = imm, a static address
-	substringAdd                  // dst = src + other*scale + imm
-	substringSub                  // dst = src - other*scale - imm
-	substringMove32               // dst = uint32(src)
-	substringSign                 // dst = src >> 63
-	substringAnd                  // dst = src & other
-	substringAndN                 // dst = src & imm
-	substringAndSign              // dst = src & other>>63
-	substringCmp                  // flags of src - other
-	substringCmpN                 // flags of src - imm
+	substringOther    uint8 = iota // dst and pair become unknown
+	substringReset                 // calls, returns and anything not modeled
+	substringJump                  // unconditional
+	substringBranch                // conditional
+	substringConst                 // dst = imm
+	substringAddress               // dst = imm, a static address
+	substringAdd                   // dst = src + other*scale + imm
+	substringSub                   // dst = src - other*scale - imm
+	substringMove32                // dst = uint32(src)
+	substringScaleLow              // dst = (src % imm) * scale
+	substringSign                  // dst = src >> 63
+	substringAnd                   // dst = src & other
+	substringAndN                  // dst = src & imm
+	substringAndSign               // dst = src & other>>63
+	substringCmp                   // flags of src - other
+	substringCmpN                  // flags of src - imm
 )
 
 const (
@@ -196,6 +197,9 @@ type substringTrace struct {
 	slots      []compressedSlot
 	reloaded   substringLinear // low bound reloaded after a call
 	capacity   uint64
+	extension  substringLinear
+	extended   substringLinear
+	modulus    uint64
 }
 
 // reset forgets everything known on the current path and settles its claims.
@@ -208,6 +212,7 @@ func (t *substringTrace) reset() {
 	t.claims, t.lower, t.conditions = t.claims[:0], t.lower[:0], t.conditions[:0]
 	t.slots = t.slots[:0]
 	t.capacity = 0
+	t.modulus = 0
 	t.size, t.compared, t.symbols = 0, false, 0
 	for i := range t.regs {
 		t.regs[i] = t.unknown(false)
@@ -274,6 +279,24 @@ func (t *substringTrace) step(op substringOp) {
 	case substringMove32:
 		if a.kind == substringNumber && (a.narrow || a.num.constant() && a.num.value>>32 == 0) {
 			v = a
+		}
+	case substringScaleLow:
+		if a.kind != substringNumber {
+			break
+		}
+		if op.scale == 1 {
+			t.extension, t.extended, t.modulus = a.num, v.num, op.imm
+			break
+		}
+		if t.modulus == op.imm && t.extension == a.num {
+			a.num = t.extended
+		}
+		// The unsigned slice checks prove lo <= hi <= cap. Only then
+		// can a repeated zero extension be treated as a plain shift.
+		if t.checkedLow(a.num) && t.size < op.imm {
+			if sum, ok := (substringLinear{}).plus(a.num, uint64(op.scale)); ok {
+				v = substringValue{num: sum}
+			}
 		}
 	case substringSign:
 		if a.kind == substringNumber {
