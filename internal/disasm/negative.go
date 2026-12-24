@@ -6,15 +6,27 @@ import (
 	"golang.org/x/arch/x86/x86asm"
 )
 
-// Look for MOVQ $-k, reg. The full decoder checks the following jump.
+// A negative immediate alone is common (especially -1). Look for the
+// following jump over INCQ too, allowing alignment padding before it.
 func negativeCandidateX86(code []byte) bool {
 	for len(code) >= 9 {
 		i := bytes.IndexByte(code, 0xc7)
 		if i < 0 || i+6 >= len(code) {
 			return false
 		}
-		if i > 0 && code[i-1]&0xfe == 0x48 && code[i+1]&0xf8 == 0xc0 && code[i+5] == 0xff {
-			return true
+		if i > 0 && code[i-1]&0xfe == 0x48 && code[i+1]&0xf8 == 0xc0 && code[i+5]&0x80 != 0 {
+			for j := i + 6; j+5 <= len(code) && j <= i+21; j++ {
+				size := 2
+				if code[j] == 0xe9 {
+					size = 5
+				} else if code[j] != 0xeb {
+					continue
+				}
+				k := j + size
+				if k+3 <= len(code) && code[k] == code[i-1] && code[k+1] == 0xff && code[k+2] == code[i+1] {
+					return true
+				}
+			}
 		}
 		code = code[i+1:]
 	}
