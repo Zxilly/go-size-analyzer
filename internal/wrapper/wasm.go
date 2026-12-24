@@ -248,7 +248,7 @@ func (w *WasmWrapper) LoadRaw(reader io.ReaderAt, size uint64) error {
 	return nil
 }
 
-func (*WasmWrapper) Text() (textStart uint64, text []byte, err error) {
+func (*WasmWrapper) Text(_ uint64) (textStart uint64, text []byte, err error) {
 	return textStart, nil, errors.New("text section not supported")
 }
 

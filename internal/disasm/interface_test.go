@@ -27,7 +27,7 @@ func (TestFileWrapper) DWARF() (*dwarf.Data, error) {
 	panic("not reachable")
 }
 
-func (t TestFileWrapper) Text() (textStart uint64, text []byte, err error) {
+func (t TestFileWrapper) Text(_ uint64) (textStart uint64, text []byte, err error) {
 	return t.textStart, t.text, t.textErr
 }
 

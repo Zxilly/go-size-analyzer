@@ -281,12 +281,22 @@ func (e *ElfWrapper) applyRelocations(data []byte, baseAddr uint64) {
 	}
 }
 
-func (e *ElfWrapper) Text() (textStart uint64, text []byte, err error) {
+func (e *ElfWrapper) Text(fileSize uint64) (textStart uint64, text []byte, err error) {
 	sect := e.file.Section(".text")
 	if sect == nil {
 		return 0, nil, errors.New("text section not found")
 	}
 	textStart = sect.Addr
+	// Section.Data reads large sections in chunks and grows a second
+	// buffer. For uncompressed text wholly inside the input, the final
+	// allocation is known and can be filled directly.
+	if sect.ReaderAt != nil && sect.Type == elf.SHT_PROGBITS && sect.Flags&elf.SHF_COMPRESSED == 0 &&
+		sect.Size == sect.FileSize && sect.Size >= 10<<20 && sect.Size <= uint64(^uint(0)>>1) &&
+		sect.Offset <= fileSize && sect.Size <= fileSize-sect.Offset {
+		text = make([]byte, sect.Size)
+		_, err = sect.ReadAt(text, 0)
+		return textStart, text, err
+	}
 	text, err = sect.Data()
 	return textStart, text, err
 }

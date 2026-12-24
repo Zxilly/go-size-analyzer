@@ -464,7 +464,7 @@ func (m *MachoWrapper) ReadAddr(addr, size uint64) ([]byte, error) {
 	return b, nil
 }
 
-func (m *MachoWrapper) Text() (textStart uint64, text []byte, err error) {
+func (m *MachoWrapper) Text(_ uint64) (textStart uint64, text []byte, err error) {
 	var sect *types.Section
 	for _, s := range m.file.Sections {
 		if s.Name == "__text" {

@@ -66,7 +66,7 @@ func NewExtractor(rawFile wrapper.RawFileWrapper,
 	sectCheck func(addr, size uint64) bool,
 	goStringSym *entity.AddrPos,
 ) (*Extractor, error) {
-	textStart, text, err := rawFile.Text()
+	textStart, text, err := rawFile.Text(size)
 	if err != nil {
 		return nil, err
 	}

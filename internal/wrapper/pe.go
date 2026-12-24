@@ -173,7 +173,7 @@ func (p *PeWrapper) ReadAddr(addr, size uint64) ([]byte, error) {
 	return nil, ErrAddrNotFound
 }
 
-func (p *PeWrapper) Text() (textStart uint64, text []byte, err error) {
+func (p *PeWrapper) Text(_ uint64) (textStart uint64, text []byte, err error) {
 	sect := p.file.Section(".text")
 	if sect == nil {
 		return 0, nil, errors.New("text section not found")
