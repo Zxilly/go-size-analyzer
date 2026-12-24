@@ -57,7 +57,7 @@ func traceSliceReads(code []byte, pc uint64, arch string, calls map[uint64]strin
 	}
 	r.f = f
 	r.sliceReadGraph = acquireSliceReadGraph()
-	defer r.sliceReadGraph.release()
+	defer r.release()
 	r.split()
 	r.order()
 	if !r.trace(stack) {

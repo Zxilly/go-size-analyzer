@@ -45,7 +45,7 @@ func TestSliceReaderPredecessors(t *testing.T) {
 	}}
 	require.True(t, f.link(6, 0, nil, "amd64"))
 	r := sliceReader{sliceReadGraph: acquireSliceReadGraph(), f: &f, code: make([]byte, 6)}
-	defer r.sliceReadGraph.release()
+	defer r.release()
 	r.split()
 	r.order()
 	// Block 2 has the same target for its branch and fallthrough.
@@ -67,7 +67,7 @@ func TestSliceReaderSpillReuse(t *testing.T) {
 	}}
 	require.True(t, f.link(4, 0, nil, "amd64"))
 	r := sliceReader{sliceReadGraph: acquireSliceReadGraph(), f: &f, code: make([]byte, 4), arch: "amd64"}
-	defer r.sliceReadGraph.release()
+	defer r.release()
 	r.split()
 	r.order()
 	// Branches and calls are skipped by the decoder. They must not pick
