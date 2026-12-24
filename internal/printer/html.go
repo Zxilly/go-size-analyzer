@@ -15,17 +15,36 @@ import (
 
 var ErrTemplateInvalid = errors.New("template invalid")
 
-// A batch may render HTML concurrently on a cold template cache.
-var htmlTemplate = sync.OnceValues(webui.LoadTemplate)
+var (
+	loadHTMLTemplate = webui.LoadTemplate
+	htmlTemplateMu   sync.Mutex
+	htmlParts        []string
+)
+
+// Serialize cold loads across batch workers. Only keep a usable template so
+// a subsequent render can retry after a transient failure.
+func htmlTemplate() ([]string, error) {
+	htmlTemplateMu.Lock()
+	defer htmlTemplateMu.Unlock()
+	if htmlParts != nil {
+		return htmlParts, nil
+	}
+	tmpl, err := loadHTMLTemplate()
+	if err != nil {
+		return nil, err
+	}
+	parts := strings.SplitN(tmpl, constant.ReplacedStr, 3)
+	if len(parts) != 2 {
+		return nil, ErrTemplateInvalid
+	}
+	htmlParts = parts
+	return htmlParts, nil
+}
 
 func HTML(r *result.Result, writer io.Writer) error {
-	tmpl, err := htmlTemplate()
+	parts, err := htmlTemplate()
 	if err != nil {
 		return err
-	}
-	parts := strings.Split(tmpl, constant.ReplacedStr)
-	if len(parts) != 2 {
-		return ErrTemplateInvalid
 	}
 
 	_, err = writer.Write([]byte(parts[0]))

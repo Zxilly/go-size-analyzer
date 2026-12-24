@@ -29,6 +29,9 @@ func batchWeight(size int64, details bool) int64 {
 }
 
 func runBatch(options internal.Options) error {
+	if err := printer.ValidateJSONIndent(Options.Indent); err != nil {
+		return err
+	}
 	if Options.Web || Options.Tui || len(Options.Output) != 0 {
 		return errors.New("--batch-dir cannot be combined with --web, --tui or -o")
 	}
@@ -38,6 +41,9 @@ func runBatch(options internal.Options) error {
 	format := printer.FormatJSON
 	if Options.Format != nil {
 		format = *Options.Format
+	}
+	if !printer.IsSupportedFormat(format) {
+		return fmt.Errorf("invalid format %q", format)
 	}
 	ext := format
 	if format == printer.FormatText {
@@ -56,13 +62,23 @@ func runBatch(options internal.Options) error {
 		if err != nil {
 			return err
 		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("input %s is not a regular file", path)
+		}
+		input, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		if err := input.Close(); err != nil {
+			return err
+		}
 		weights[i] = batchWeight(info.Size(), options.CoverageDetails)
 		specs[i] = outputSpec{format: format, path: filepath.Join(Options.BatchDir, filepath.Base(path)+"."+ext)}
 	}
-	if err := os.MkdirAll(Options.BatchDir, 0o755); err != nil {
+	if err := validateOutputs(specs, paths...); err != nil {
 		return err
 	}
-	if err := validateOutputs(specs, paths...); err != nil {
+	if err := os.MkdirAll(Options.BatchDir, 0o755); err != nil {
 		return err
 	}
 	defer closeAll(specs)

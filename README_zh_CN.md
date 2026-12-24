@@ -56,7 +56,7 @@ go install github.com/Zxilly/go-size-analyzer/cmd/gsa@latest
 gsa --web golang-compiled-binary
 ```
 
-将在 8080 端口启动一个 web 服务器，您可以在浏览器中查看结果。
+默认在 `http://127.0.0.1:8080` 启动 Web 服务器，仅限本机访问。如需远程访问，请添加 `--listen 0.0.0.0:8080`。
 
 或者您可以在浏览器中使用 WASM 版本：[GSA Treemap](https://gsa.zxilly.dev)
 
@@ -228,7 +228,7 @@ Svg output options
 
 Web interface options
   --web               use web interface to explore the details
-  --listen=":8080"    listen address
+  --listen="127.0.0.1:8080"    监听地址，使用 --listen 0.0.0.0:8080 允许远程访问
   --open              Open browser
   --update-cache      Update the cache file for the web UI
 

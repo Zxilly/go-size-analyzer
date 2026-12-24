@@ -10,6 +10,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestRunRejectsInvalidIndentBeforeOpeningInputs(t *testing.T) {
+	saved := Options
+	t.Cleanup(func() { Options = saved })
+	Options.Binary = "missing"
+	for _, n := range []int{-1, 65} {
+		Options.Indent = &n
+		require.ErrorContains(t, run(), "--indent")
+	}
+}
+
 func TestOutputFailuresPreserveFiles(t *testing.T) {
 	for _, mode := range []string{"same-input", "hardlink-input", "diff-input", "invalid-format", "duplicate-path", "invalid-binary", "unsupported-diff", "web-output", "tui-output"} {
 		t.Run(mode, func(t *testing.T) {

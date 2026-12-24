@@ -177,6 +177,20 @@ func run() error {
 	if Options.BatchDir != "" {
 		return runBatch(options)
 	}
+	if err := printer.ValidateJSONIndent(Options.Indent); err != nil {
+		return err
+	}
+	if Options.Web && Options.Tui {
+		return errors.New("--web and --tui cannot be combined")
+	}
+	if Options.DiffTarget != "" {
+		if Options.Tui {
+			return errors.New("--tui is not supported in diff mode")
+		}
+		if Options.Web {
+			return errors.New("--web is not supported in diff mode")
+		}
+	}
 	if len(Options.More) != 0 || Options.Jobs != 0 || Options.BatchMemoryMiB != 0 {
 		return errors.New("additional inputs, --jobs and --batch-memory-mib require --batch-dir")
 	}

@@ -9,16 +9,24 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/alecthomas/kong"
 
 	gsa "github.com/Zxilly/go-size-analyzer"
+	"github.com/Zxilly/go-size-analyzer/internal/constant"
 	"github.com/Zxilly/go-size-analyzer/internal/utils"
 )
 
 const BaseURL = "https://github.com/Zxilly/go-size-analyzer/releases/download/ui-v" +
 	gsa.StaticVersion +
 	"/index.html"
+
+var (
+	downloadURL    = BaseURL
+	templateClient = &http.Client{Timeout: 30 * time.Second}
+)
 
 func GetTemplate() string {
 	tmpl, err := LoadTemplate()
@@ -48,7 +56,7 @@ func (UpdateCacheFlag) BeforeReset(app *kong.Kong, _ kong.Vars) error {
 
 func download() (string, error) {
 	slog.Info("Downloading template")
-	resp, err := http.Get(BaseURL)
+	resp, err := templateClient.Get(downloadURL)
 	if err != nil {
 		return "", err
 	}
@@ -66,7 +74,11 @@ func download() (string, error) {
 		return "", err
 	}
 
-	return string(body), nil
+	tmpl := string(body)
+	if strings.Count(tmpl, constant.ReplacedStr) != 1 {
+		return "", fmt.Errorf("invalid template downloaded from %s", downloadURL)
+	}
+	return tmpl, nil
 }
 
 func getCacheFilePath() (string, error) {
@@ -93,26 +105,16 @@ func LoadTemplate() (string, error) {
 		return "", err
 	}
 
-	if _, err := os.Stat(cacheFile); os.IsNotExist(err) {
-		tmpl, err := updateCache(cacheFile)
-		if err != nil {
-			return "", err
+	data, err := os.ReadFile(cacheFile)
+	if err == nil {
+		if tmpl := string(data); strings.Count(tmpl, constant.ReplacedStr) == 1 {
+			return tmpl, nil
 		}
-		return tmpl, nil
-	}
-
-	tmplBytes, err := os.ReadFile(cacheFile)
-	if err != nil {
+	} else if !os.IsNotExist(err) {
 		slog.Error(fmt.Sprintf("failed to read cache file: %v", err))
-
-		// still try to download the template
-		tmpl, err := download()
-		if err != nil {
-			return "", err
-		}
-		return tmpl, nil
+		return download()
 	}
-	return string(tmplBytes), nil
+	return updateCache(cacheFile)
 }
 
 func updateCache(cacheFilePath string) (string, error) {
@@ -121,10 +123,25 @@ func updateCache(cacheFilePath string) (string, error) {
 		return "", err
 	}
 
-	err = os.WriteFile(cacheFilePath, []byte(tmpl), 0o600)
+	tmp, err := os.CreateTemp(filepath.Dir(cacheFilePath), ".webui-*")
 	if err != nil {
 		return "", err
 	}
-
+	path := tmp.Name()
+	defer func() { _ = os.Remove(path) }()
+	if _, err := tmp.WriteString(tmpl); err != nil {
+		_ = tmp.Close()
+		return "", err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	if err := os.Rename(path, cacheFilePath); err != nil {
+		return "", err
+	}
 	return tmpl, nil
 }

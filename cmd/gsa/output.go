@@ -65,12 +65,14 @@ func validateOutputs(specs []outputSpec, paths ...string) error {
 		} else if !os.IsNotExist(err) {
 			return err
 		} else {
-			// Resolve parent aliases even when the final file does not exist yet.
+			// Resolve existing parent aliases. A new batch directory has no
+			// files to alias, and absolute paths still detect duplicate names.
 			dir, err := filepath.EvalSymlinks(filepath.Dir(path))
-			if err != nil {
+			if err == nil {
+				path = filepath.Join(dir, filepath.Base(path))
+			} else if Options.BatchDir == "" || !os.IsNotExist(err) {
 				return err
 			}
-			path = filepath.Join(dir, filepath.Base(path))
 		}
 		key := path
 		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {

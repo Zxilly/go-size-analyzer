@@ -12,6 +12,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestRunRejectsIncompatibleModesBeforeOpeningInputs(t *testing.T) {
+	for _, tc := range []struct {
+		web, tui, diff bool
+		message        string
+	}{
+		{true, true, false, "--web and --tui cannot be combined"},
+		{false, true, true, "--tui is not supported in diff mode"},
+		{true, false, true, "--web is not supported in diff mode"},
+	} {
+		t.Run(tc.message, func(t *testing.T) {
+			saved := Options
+			t.Cleanup(func() { Options = saved })
+			Options.Web, Options.Tui = tc.web, tc.tui
+			if tc.diff {
+				Options.DiffTarget = "new"
+			}
+			require.EqualError(t, run(), tc.message)
+		})
+	}
+}
+
 func TestWebListenerDefaultsToLoopback(t *testing.T) {
 	input := filepath.Join(t.TempDir(), "input.bin")
 	require.NoError(t, os.WriteFile(input, nil, 0o600))

@@ -16,6 +16,38 @@ import (
 	"github.com/Zxilly/go-size-analyzer/internal/test/testutils"
 )
 
+func TestInvalidBatchDoesNotCreateDirectory(t *testing.T) {
+	for _, mode := range []string{"format", "indent", "duplicate", "missing", "directory", "jobs"} {
+		t.Run(mode, func(t *testing.T) {
+			saved := Options
+			t.Cleanup(func() { Options = saved })
+			root := t.TempDir()
+			Options.Binary = filepath.Join(root, "input")
+			require.NoError(t, os.WriteFile(Options.Binary, []byte("data"), 0o600))
+			Options.BatchDir = filepath.Join(root, "new", "reports")
+			switch mode {
+			case "format":
+				format := "invalid"
+				Options.Format = &format
+			case "indent":
+				n := -1
+				Options.Indent = &n
+			case "duplicate":
+				Options.DiffTarget = filepath.Join(t.TempDir(), "input")
+				require.NoError(t, os.WriteFile(Options.DiffTarget, []byte("other"), 0o600))
+			case "missing":
+				Options.DiffTarget = filepath.Join(root, "missing")
+			case "directory":
+				Options.DiffTarget = root
+			case "jobs":
+				Options.Jobs = -1
+			}
+			require.Error(t, run())
+			require.NoDirExists(t, filepath.Join(root, "new"))
+		})
+	}
+}
+
 func TestBatchReports(t *testing.T) {
 	saved := Options
 	t.Cleanup(func() { Options = saved })
