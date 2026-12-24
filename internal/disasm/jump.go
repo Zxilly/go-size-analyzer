@@ -272,10 +272,26 @@ func (f *jumpFlow) tableBase(dispatch int) (uint64, bool) {
 	return 0, false
 }
 
+// Keep the tightest count at each comparison width. A tighter byte guard
+// may not cover the index even when a wider guard does.
+type jumpBounds [4]uint32 // 8, 16, 32 and 64 bits
+
+func (b *jumpBounds) record(width uint8, count uint64) {
+	for i := range b {
+		if width != 8<<i {
+			continue
+		}
+		// Larger counts all exceed the table size limit.
+		if b[i] == 0 || count < uint64(b[i]) {
+			b[i] = uint32(min(count, maxJumpEntries+1))
+		}
+		return
+	}
+}
+
 type jumpHint struct {
-	count  uint64
-	width  uint8
-	signed bool // requires a zero extension before the comparison
+	unsigned jumpBounds
+	signed   jumpBounds // requires proof that the sign bit is clear
 }
 
 // jumpState describes the index while walking backwards from the dispatch.
@@ -285,8 +301,8 @@ type jumpState struct {
 	width uint8  // only these low bits of the location reach the index
 	limit uint64 // tightest entry count from later guards or zero extensions
 	flags jumpLimit
-	// Bounds proven for registers since they were last written. They apply once
-	// the index is found to be a copy or a spill of that register.
+	// Guards on registers since their last write. A copy or spill may
+	// establish that one of these registers holds the index.
 	hints [32]jumpHint
 }
 
@@ -395,7 +411,7 @@ func (st *jumpState) apply(f *jumpFlow, i int, taken bool) (uint64, jumpVerdict)
 			if int8(op.Index) == st.reg {
 				return st.bounded(entries)
 			}
-			st.hints[op.Index] = jumpHint{count: entries, width: 64}
+			st.hints[op.Index].unsigned.record(64, entries)
 		}
 	case effCall, effDuff:
 		if st.reg >= 0 {
@@ -438,10 +454,10 @@ func (st *jumpState) apply(f *jumpFlow, i int, taken bool) (uint64, jumpVerdict)
 			st.constrain(count)
 			return 0, jumpContinue
 		}
-		// Prefer an unsigned guard over one that still needs a sign-bit proof.
-		old := st.hints[src]
-		if old.count == 0 || old.signed && !signed || old.signed == signed && count < old.count {
-			st.hints[src] = jumpHint{count: count, width: op.Width, signed: signed}
+		if signed {
+			st.hints[src].signed.record(op.Width, count)
+		} else {
+			st.hints[src].unsigned.record(op.Width, count)
 		}
 	case effStore:
 		if st.reg >= 0 || op.Base != sp {
@@ -524,10 +540,16 @@ func (st *jumpState) apply(f *jumpFlow, i int, taken bool) (uint64, jumpVerdict)
 		if int8(r) != st.reg {
 			return 0, jumpContinue
 		}
-		st.applyWidthAndHint(op.Width, hint)
-		if op.Kind == effBound && op.Imm < maxJumpEntries {
-			return st.bounded(op.Imm + 1)
+		if op.Kind == effBound {
+			// Imm bounds the entire register. Only these low bits can be set,
+			// even if the instruction writes a wider destination.
+			st.applyWidthAndHint(uint8(max(1, bits.Len64(op.Imm))), hint)
+			if op.Imm < maxJumpEntries {
+				return st.bounded(op.Imm + 1)
+			}
+			return st.unbounded()
 		}
+		st.applyWidthAndHint(op.Width, hint)
 		if op.Kind == effCopy && op.Base < 32 {
 			return st.move(int8(op.Base))
 		}
@@ -562,29 +584,30 @@ func (st *jumpState) apply(f *jumpFlow, i int, taken bool) (uint64, jumpVerdict)
 }
 
 func (st *jumpState) applyWidthAndHint(width uint8, hint jumpHint) {
-	if width != 0 {
-		st.width = min(st.width, width)
-		if st.width <= 16 {
-			st.constrain(1 << st.width)
-		}
-	}
-	// Only a write narrower than the signed comparison clears its sign bit.
-	// A later truncation of the index (st.width) cannot establish that.
-	if hint.signed && width >= hint.width {
+	if width == 0 {
 		return
 	}
-	// A narrow comparison covers the whole index if this write cleared
-	// the bits above it.
-	if hint.count != 0 && width != 0 && hint.width >= st.width {
-		st.constrain(hint.count)
+	st.width = min(st.width, width)
+	if st.width <= 16 {
+		st.constrain(1 << st.width)
+	}
+	st.applyBounds(hint.unsigned, st.width)
+	// The defining write must clear the sign bit. A later truncation of
+	// the index (st.width) cannot establish that.
+	st.applyBounds(hint.signed, width+1)
+}
+
+func (st *jumpState) applyBounds(bounds jumpBounds, minWidth uint8) {
+	for i, count := range bounds {
+		if count != 0 && 8<<i >= minWidth {
+			st.constrain(uint64(count))
+		}
 	}
 }
 
 func (st *jumpState) move(reg int8) (uint64, jumpVerdict) {
 	st.reg, st.slot = reg, 0
-	if hint := st.hints[reg]; !hint.signed && hint.count != 0 && hint.width >= st.width {
-		st.constrain(hint.count)
-	}
+	st.applyBounds(st.hints[reg].unsigned, st.width)
 	return 0, jumpContinue
 }
 

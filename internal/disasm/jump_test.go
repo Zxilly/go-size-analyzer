@@ -149,6 +149,11 @@ func TestArm64JumpSignedGuard(t *testing.T) {
 	code := append(descA64{0x38626820}.bytes(), s.code...)
 	require.Equal(t, []PossibleStr{{Addr: jumpTestTable, Size: 24, Jump: true}},
 		JumpReferences(code, jumpTestCode-4, s.arch, jumpReader(s.targets), nil))
+
+	// AND W0, W0, #7 clears the sign bit even for a 32-bit comparison.
+	code = append(descA64{0x12000800, 0x7100081f}.bytes(), s.code[4:]...)
+	require.Equal(t, []PossibleStr{{Addr: jumpTestTable, Size: 24, Jump: true}},
+		JumpReferences(code, jumpTestCode-4, s.arch, jumpReader(s.targets), nil))
 }
 
 func TestSeparateJumpTables(t *testing.T) {
@@ -223,6 +228,32 @@ func TestAmd64JumpSpillClobbers(t *testing.T) {
 	}
 }
 
+func TestAmd64JumpSignedTableSize(t *testing.T) {
+	for name, prefix := range map[string]string{
+		"mask": "83e00783f8027f7f", // AND EAX, 7; CMP EAX, 2; JG outside
+		// MOVZX EAX, [RDX]; CMP EAX, 2; JG outside; CMP AL, 7; JA outside
+		"competing guards": "0fb60283f8027f7f3c07777f",
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Keep LEA and JMP at the sample's addresses, followed by eight RETs.
+			code := sliceReadBytes(t, prefix)
+			pc := uint64(jumpTestCode + 6 - len(code))
+			code = append(code, jumpSamples()[0].code[6:16]...)
+			var targets []uint64
+			for range 8 {
+				targets = append(targets, pc+uint64(len(code)))
+				code = append(code, 0xc3)
+			}
+			for name, n := range map[string]int{"exact": 3, "valid adjacent words": 8} {
+				t.Run(name, func(t *testing.T) {
+					got := JumpReferences(code, pc, "amd64", jumpReader(targets[:n]), nil)
+					require.Equal(t, []PossibleStr{{Addr: jumpTestTable, Size: 24, Jump: true}}, got)
+				})
+			}
+		})
+	}
+}
+
 func TestAmd64JumpExtensionBounds(t *testing.T) {
 	for prefix, want := range map[string]uint64{
 		"660fb6c1": 0, "660fb601": 0, "660fb60424": 0, // MOVZX AX, byte
@@ -234,12 +265,25 @@ func TestAmd64JumpExtensionBounds(t *testing.T) {
 		"0fb6023c027f7f3c04777f":   5,   // JA still bounds AL despite a tighter signed guard
 		"0fb6023c02777f":           3,   // JA excludes 0xff
 		"0fb60283f8027f7f":         3,   // CMP EAX, 2; JG after a byte load
+		"4825ff0000003c027f7f":     256, // AND RAX, 0xff leaves AL's sign bit unknown
+		"48257f0000003c027f7f":     3,   // AND RAX, 0x7f clears AL's sign bit
+		"4825ff0000003c02777f":     3,   // CMP AL covers all bits left by the mask
+		"4825ff0100003c02777f":     512, // CMP AL misses bit 8
+		"0fb60283f8057f7f3c027f7f": 6,   // Only the wider signed guard is proven
+		"0fb6023c027f7f83f8057f7f": 6,   // Guard order does not affect the proof
+		"83e07f83f8057f7f3c027f7f": 3,   // Both signed guards are proven
+		"0fb70283f805777f3c02777f": 6,   // Only the wider unsigned guard covers a word
+		"0fb60283f805777f3c02777f": 3,   // Both unsigned guards cover a byte
 		"83f8027f7f0fb6c0":         256, // MOVZX after JG cannot prove EAX was nonnegative
 		"83f9027f7f0fb6c1":         256, // likewise when copying CL to EAX
 		"0fb601483d00040000777f":   256, // wider guard after load
 		"0fb701483d00000200777f":   65536,
 		"0fb601483d02000000777f":   3,
 		"4881f900040000777f0fb6c1": 256, // wider guard before copy
+		// Copy CL to EAX before comparing ECX. Only a byte load into ECX
+		// proves the signed guard, while the unsigned guard always covers CL.
+		"0fb60a0fb6c183f9027f7f80f907777f": 3,
+		"8b0a0fb6c183f9027f7f80f907777f":   8,
 	} {
 		f := newJumpFlow(sliceReadBytes(t, prefix+"ff24c1"), jumpTestCode, "amd64")
 		f.link()
