@@ -85,6 +85,11 @@ func scanArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]s
 				joined = true
 			}
 			ref, ok := boundsArray(ops, i, code, pc, arch)
+			if ok && whole && op.kind != arrayCmpWord {
+				refs = appendBounds(refs, ref)
+				refs = shortCircuitArrays(refs, ref, ops, i, code, pc, arch)
+				continue
+			}
 			if op.kind == arrayCmpWord && !ok {
 				continue
 			}

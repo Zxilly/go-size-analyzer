@@ -116,7 +116,7 @@ func negativeArray(ops []arrayOp, cmp int, code []byte, pc uint64, arch string) 
 	return ref, true
 }
 
-func negativeHead(ops []arrayOp, cmp int, idx uint8, code []byte, pc uint64, arch string) (uint64, uint64, bool) {
+func negativeHead(ops []arrayOp, cmp int, idx uint8, code []byte, pc uint64, arch string) (start, increment uint64, ok bool) {
 	// Look back through the increment and register moves at the loop join.
 	j := cmp - 1
 	for ; j >= 2 && cmp-j <= 4 && ops[j].kind != arrayInc; j-- {
