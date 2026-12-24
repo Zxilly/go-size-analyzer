@@ -1,6 +1,7 @@
 package knowninfo
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,6 +12,27 @@ import (
 	"github.com/Zxilly/go-size-analyzer/internal/disasm"
 	"github.com/Zxilly/go-size-analyzer/internal/entity"
 )
+
+// compareFunctionAddress keeps budgeted scans and same-address aliases stable.
+func compareFunctionAddress(a, b *entity.Function) int {
+	if a.Addr != b.Addr {
+		return cmp.Compare(a.Addr, b.Addr)
+	}
+	if a.FullName != b.FullName {
+		return cmp.Compare(a.FullName, b.FullName)
+	}
+	if a.Name != b.Name {
+		return cmp.Compare(a.Name, b.Name)
+	}
+	return cmp.Compare(packageNameOf(a.Package()), packageNameOf(b.Package()))
+}
+
+func packageNameOf(p *entity.Package) string {
+	if p == nil {
+		return ""
+	}
+	return p.Name
+}
 
 // Disasm extracts native instruction candidates in parallel. The caller
 // consumes every batch and all follow-up references on this goroutine.
@@ -114,6 +136,7 @@ func (c *nativeReferenceConsumer) record(fn *entity.Function, ref *disasm.Possib
 		}
 	case ref.Copy:
 		source = entity.AddrSourceStaticCopy
+		k.RecordInterfaceLoad(ref.Addr, ref.Size, fn)
 	case ref.Read:
 		source = entity.AddrSourceStaticRead
 		k.RecordInterfaceLoad(ref.Addr, ref.Size, fn)
@@ -180,17 +203,25 @@ func (k *KnownInfo) configureNativeCalls(e *disasm.Extractor, hasDescriptors boo
 // Batch references by code region and serialize updates to the evidence maps.
 // A single-threaded host (including the browser) needs no worker queues.
 func (k *KnownInfo) extractFunctions(e *disasm.Extractor, consume func(*entity.Function, []disasm.PossibleStr)) {
-	extract := func(fn *entity.Function, emit func(*entity.Function, []disasm.PossibleStr)) {
+	extract := func(fn *entity.Function, emit func(*entity.Function, []disasm.PossibleStr)) bool {
+		hasRegions := false
+		complete := true
 		for region := range fn.CodeRegions {
+			hasRegions = true
+			if region.Size == 0 || region.Size > ^uint64(0)-region.Addr || !e.CanExtractRegion(region.Addr, region.Addr+region.Size) {
+				complete = false
+				continue
+			}
 			if refs := e.ExtractRegion(region.Addr, region.Addr+region.Size, len(fn.Ranges) == 0); len(refs) > 0 {
 				emit(fn, refs)
 			}
 		}
+		return hasRegions && complete
 	}
 	workers := k.workers(16)
 	if workers == 1 {
 		for fn := range k.Deps.Functions {
-			extract(fn, consume)
+			fn.MarkReferencesScanned(extract(fn, consume))
 		}
 		return
 	}
@@ -202,8 +233,10 @@ func (k *KnownInfo) extractFunctions(e *disasm.Extractor, consume func(*entity.F
 		n   int
 	}
 	type result struct {
-		fn   *entity.Function
-		refs []disasm.PossibleStr
+		fn        *entity.Function
+		refs      []disasm.PossibleStr
+		hasStatus bool
+		scanned   bool
 	}
 	type batch struct {
 		results [16]result
@@ -216,19 +249,23 @@ func (k *KnownInfo) extractFunctions(e *disasm.Extractor, consume func(*entity.F
 		wg.Go(func() {
 			var b batch
 			count := 0
-			send := func(fn *entity.Function, refs []disasm.PossibleStr) {
-				b.results[b.n] = result{fn, refs}
+			push := func(r result) {
+				b.results[b.n] = r
 				b.n++
-				count += len(refs)
+				count += len(r.refs)
 				if b.n == len(b.results) || count >= 128 {
 					results <- b
 					b = batch{}
 					count = 0
 				}
 			}
+			send := func(fn *entity.Function, refs []disasm.PossibleStr) {
+				push(result{fn: fn, refs: refs})
+			}
 			for g := range jobs {
 				for _, fn := range g.fns[:g.n] {
-					extract(fn, send)
+					complete := extract(fn, send)
+					push(result{fn: fn, hasStatus: true, scanned: complete})
 				}
 			}
 			if b.n != 0 {
@@ -258,7 +295,12 @@ func (k *KnownInfo) extractFunctions(e *disasm.Extractor, consume func(*entity.F
 	}()
 	for b := range results {
 		for _, r := range b.results[:b.n] {
-			consume(r.fn, r.refs)
+			if len(r.refs) > 0 {
+				consume(r.fn, r.refs)
+			}
+			if r.hasStatus {
+				r.fn.MarkReferencesScanned(r.scanned)
+			}
 		}
 	}
 }

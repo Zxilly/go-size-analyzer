@@ -156,13 +156,17 @@ func (k *KnownInfo) claimEmbed(table embedTable, owner embedOwner) {
 }
 
 func (k *KnownInfo) claimEmbedRange(p *entity.Package, name string, at embedRange, role string, visible bool) {
-	if old, ok := k.KnownAddr.SymbolAddrSpace.Get(at.addr); ok && old.Pkg == p {
-		if old.Size == at.size {
-			return
+	if head, ok := k.KnownAddr.SymbolAddrSpace.Get(at.addr); ok {
+		for old := range (entity.AddrSpace{at.addr: head}).All {
+			if old.Pkg != p {
+				continue
+			}
+			if old.Size == at.size {
+				return
+			}
+			// Keep the exact extent without listing the object twice.
+			visible = false
 		}
-		// The object is already listed, but another analyzer may have
-		// supplied a different extent. Record the exact extent without listing it twice.
-		visible = false
 	}
 	symbol := entity.NewSymbol(name, at.addr, at.size, entity.AddrTypeData)
 	symbol.Role, symbol.Boundary = role, "encoded"

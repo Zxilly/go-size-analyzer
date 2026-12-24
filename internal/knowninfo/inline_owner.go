@@ -162,7 +162,7 @@ func (r *inlineReader) callee(index uint64) *entity.Package {
 	}
 	sym := gosym.Sym{Name: string(name[:n]), GoVersion: gosym.Ver120}
 	path, err := utils.PrefixToPath(sym.PackageName())
-	if err != nil || path == "" || path == r.fn.Package().Name {
+	if owner := r.fn.Package(); err != nil || path == "" || owner != nil && path == owner.Name {
 		return nil
 	}
 	pkg, _ := r.k.Deps.GetPackage(path)

@@ -89,3 +89,13 @@ func TestHelperReferences(t *testing.T) {
 		require.Zero(t, d.resolveRef(ref))
 	})
 }
+
+func TestHelperHeaderShadowedByDwarf(t *testing.T) {
+	m := newRecordImage(8, binary.LittleEndian, 27, nil)
+	d := helperData{runtimeRecordReader: *m.runtimeRecordReader, symbols: make(entity.AddrSpace)}
+	pos := &entity.AddrPos{Addr: recordImageBase, Size: 48, Type: entity.AddrTypeData}
+	d.symbols.Insert(&entity.Addr{AddrPos: pos, Symbol: entity.NewSymbol("type:T", pos.Addr, pos.Size, pos.Type), SourceType: entity.AddrSourceTyp})
+	d.symbols.Insert(&entity.Addr{AddrPos: pos, SourceType: entity.AddrSourceDwarf})
+	require.Equal(t, entity.AddrSourceDwarf, d.symbols[pos.Addr].SourceType)
+	require.Len(t, d.header(pos.Addr), 48)
+}

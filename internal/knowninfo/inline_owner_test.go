@@ -79,3 +79,14 @@ func TestInlineFunctionOffsets(t *testing.T) {
 		require.Empty(t, read(data))
 	}
 }
+
+func TestInlineCalleeWithoutCallerPackage(t *testing.T) {
+	k := newMetadataAliasInfo()
+	k.Wrapper = &pclnTestMemory{}
+	pkg := entity.NewPackage()
+	pkg.Name = "pkg"
+	k.Deps.Trie.Put(pkg.Name, pkg)
+	p := &pclnSpans{order: binary.LittleEndian, data: []byte("pkg.Read\x00")}
+	r := inlineReader{k: k, p: p, fn: &entity.Function{CodeSize: 4}, nameEnd: uint64(len(p.data)), tree: 0x1000}
+	require.Same(t, pkg, r.callee(0))
+}

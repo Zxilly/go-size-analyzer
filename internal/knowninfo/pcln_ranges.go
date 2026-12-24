@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -95,7 +96,9 @@ func newPclnSpans(data []byte, base uint64) (*pclnSpans, error) {
 	if p.count > uint64(len(data))/p.field/2 {
 		return nil, errors.New("pclntab function count exceeds file")
 	}
-	if _, err := p.slice(ftab, (p.count*2+1)*p.field); err != nil {
+	// The file-length bound above makes the product safe. Validate the
+	// virtual address of the entire table, including its final sentinel.
+	if _, err := p.span(ftab, (p.count*2+1)*p.field); err != nil {
 		return nil, err
 	}
 	return p, nil
@@ -347,7 +350,7 @@ func (k *KnownInfo) loadExactPclnRanges() error {
 	// don't need a slice allocation for every function.
 	owners := make(map[uint64]*entity.Function, len(entries))
 	aliases := make(map[uint64][]*entity.Function)
-	for fn := range k.Deps.Functions {
+	for _, fn := range slices.SortedFunc(k.Deps.Functions, compareFunctionAddress) {
 		if owners[fn.Addr] == nil {
 			owners[fn.Addr] = fn
 		} else {

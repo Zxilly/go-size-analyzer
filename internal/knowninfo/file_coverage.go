@@ -28,7 +28,7 @@ func (k *KnownInfo) BuildFileCoverage(reader io.ReaderAt, sections []*entity.Sec
 	groups, claims := k.packageGroups()
 	ledger.SetPackageGroups(groups)
 	ledger.ReserveClaims(claims)
-	var mappings []entity.FileMapping
+	var dataMappings, textMappings []entity.FileMapping
 	wasm, isWasm := k.Wrapper.(*wrapper.WasmWrapper)
 	for _, s := range sections {
 		if s.OnlyInMemory || s.VirtualSection || s.FileSize == 0 {
@@ -42,12 +42,21 @@ func (k *KnownInfo) BuildFileCoverage(reader io.ReaderAt, sections []*entity.Sec
 		if err := ledger.Add(entity.FileClaim{FileRange: entity.FileRange{Offset: s.Offset, Size: s.FileSize}, Class: class, Source: source}); err != nil {
 			return nil, err
 		}
-		if !isWasm && !s.Debug && s.ContentType != entity.SectionContentOther {
-			mappings = append(mappings, entity.FileMapping{Addr: s.Addr, FileRange: entity.FileRange{Offset: s.Offset, Size: min(s.Size, s.FileSize)}})
+		if !isWasm && !s.Debug {
+			m := entity.FileMapping{Addr: s.Addr, FileRange: entity.FileRange{Offset: s.Offset, Size: min(s.Size, s.FileSize)}}
+			if m.Size > ^uint64(0)-m.Addr {
+				continue
+			}
+			switch s.ContentType {
+			case entity.SectionContentText:
+				textMappings = append(textMappings, m)
+			case entity.SectionContentData:
+				dataMappings = append(dataMappings, m)
+			}
 		}
 	}
 	if isWasm {
-		mappings = wasm.FileAddressMappings()
+		dataMappings = wasm.FileAddressMappings()
 		for _, r := range wasm.FileMetadataRanges() {
 			if err := ledger.Add(entity.FileClaim{FileRange: r, Class: 1, Source: "wasm-encoding"}); err != nil {
 				return nil, err
@@ -55,9 +64,17 @@ func (k *KnownInfo) BuildFileCoverage(reader io.ReaderAt, sections []*entity.Sec
 		}
 	}
 	// Both structure-only and package claims use the same physical mapping.
-	addMapped := func(start, size uint64, record entity.FileClaim) error {
+	addMapped := func(start, size uint64, typ entity.AddrType, record entity.FileClaim) error {
 		end := start + size
 		if size == 0 || end < start {
+			return nil
+		}
+		mappings := dataMappings
+		switch typ {
+		case entity.AddrTypeText:
+			mappings = textMappings
+		case entity.AddrTypeData:
+		default:
 			return nil
 		}
 		candidates := mappings
@@ -87,29 +104,27 @@ func (k *KnownInfo) BuildFileCoverage(reader io.ReaderAt, sections []*entity.Sec
 		return nil
 	}
 	for _, r := range k.runtime.recognized {
-		if err := addMapped(r.addr, r.size, entity.FileClaim{Class: 1, Source: r.source}); err != nil {
+		if err := addMapped(r.addr, r.size, entity.AddrTypeData, entity.FileClaim{Class: 1, Source: r.source}); err != nil {
 			return nil, err
 		}
 	}
 	if err := addFileHeaders(ledger, reader, k.Size); err != nil {
 		return nil, err
 	}
-	metadata, metadataErr := wrapper.LoadFileMetadata(k.Wrapper, reader, k.Size)
-	if metadataErr == nil {
-		for _, r := range metadata.Ranges {
-			if err := ledger.Add(entity.FileClaim{FileRange: r.FileRange, Class: 1, Source: r.Source}); err != nil {
-				return nil, err
-			}
+	metadata, metadataErr := wrapper.LoadPartialFileMetadata(k.Wrapper, reader, k.Size)
+	for _, r := range metadata.Ranges {
+		if err := ledger.Add(entity.FileClaim{FileRange: r.FileRange, Class: 1, Source: r.Source}); err != nil {
+			return nil, err
 		}
-		if !k.SkipSymbolMetadata {
-			if err := k.attributeSymbolMetadata(ledger, metadata.Symbols); err != nil {
-				return nil, err
-			}
+	}
+	if !k.SkipSymbolMetadata {
+		if err := k.attributeSymbolMetadata(ledger, metadata.Symbols); err != nil {
+			return nil, err
 		}
 	}
 	err := k.Deps.Trie.Walk(func(_ string, p *entity.Package) error {
 		for addr := range p.OwnAddressValues {
-			if err := addMapped(addr.Addr, addr.Size, entity.FileClaim{Class: 2, Owner: p.Name, Source: addr.SourceType, Role: addr.Role, Boundary: addr.Boundary}); err != nil {
+			if err := addMapped(addr.Addr, addr.Size, addr.Type, entity.FileClaim{Class: 2, Owner: p.Name, Source: addr.SourceType, Role: addr.Role, Boundary: addr.Boundary}); err != nil {
 				return err
 			}
 		}
@@ -151,7 +166,10 @@ func addFileHeaders(ledger *entity.FileLedger, r io.ReaderAt, size uint64) error
 		}
 		var ph, sh uint64
 		var eh, pent, programCount, sent, sn uint16
-		if h[4] == 2 && n >= 64 {
+		if h[4] == 2 {
+			if n < 64 {
+				return io.ErrUnexpectedEOF
+			}
 			ph = order.Uint64(h[32:])
 			sh = order.Uint64(h[40:])
 			eh = order.Uint16(h[52:])
@@ -182,8 +200,10 @@ func addFileHeaders(ledger *entity.FileLedger, r io.ReaderAt, size uint64) error
 			return errors.New("PE header outside file")
 		}
 		var pe [88]byte
-		if _, err := r.ReadAt(pe[:], int64(off)); err != nil {
+		if n, err := r.ReadAt(pe[:], int64(off)); err != nil && err != io.EOF {
 			return err
+		} else if n != len(pe) {
+			return io.ErrUnexpectedEOF
 		}
 		if string(pe[:4]) != "PE\x00\x00" {
 			return errors.New("invalid PE signature")

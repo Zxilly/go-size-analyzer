@@ -41,7 +41,7 @@ func (k *KnownInfo) AnalyzeStaticHeaders() {
 				}
 				return order.Uint64(data[off:])
 			}
-			addr, size := k.convertAddr(word(0)), word(ptr)
+			addr, size := k.ResolveDataPointer(word(0), header.Addr), word(ptr)
 			if header.Size == uint64(ptr*3) && word(ptr*2) != size {
 				continue
 			}

@@ -2,6 +2,7 @@ package knowninfo
 
 import (
 	"encoding/binary"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -100,4 +101,27 @@ func TestDecodePclnEntries(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestPclnSentinelOverflow(t *testing.T) {
+	data := make([]byte, 40)
+	binary.LittleEndian.PutUint32(data, 0xfffffffb)
+	data[7] = 8
+	binary.LittleEndian.PutUint64(data[8:], 1)
+	_, err := newPclnSpans(data, ^uint64(0)-40)
+	require.NoError(t, err)
+	_, err = newPclnSpans(data, ^uint64(0)-39)
+	require.Error(t, err)
+	binary.LittleEndian.PutUint64(data[8:], 1<<63)
+	_, err = newPclnSpans(data, 0)
+	require.Error(t, err)
+}
+
+func TestPclnAliasOrder(t *testing.T) {
+	a := &entity.Function{Addr: 1, FullName: "a", Name: "a"}
+	b := &entity.Function{Addr: 1, FullName: "a", Name: "b"}
+	c := &entity.Function{Addr: 1, FullName: "b", Name: "a"}
+	fns := []*entity.Function{c, b, a}
+	slices.SortFunc(fns, compareFunctionAddress)
+	require.Equal(t, []*entity.Function{a, b, c}, fns)
 }

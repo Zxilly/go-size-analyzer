@@ -2,6 +2,7 @@ package knowninfo
 
 import (
 	"encoding/binary"
+	"sync"
 
 	"github.com/ZxillyFork/gore"
 
@@ -21,6 +22,7 @@ type recognizedRange struct {
 }
 
 type runtimeInfo struct {
+	legacyMachOMu sync.Mutex
 	sharedROData  bool
 	typePrefixEnd uint64
 	md            gore.Moduledata
@@ -36,8 +38,13 @@ func (k *KnownInfo) RuntimeData() (RuntimeData, bool) {
 func (k *KnownInfo) ResolveDataPointer(raw, slot uint64) uint64 {
 	// The raw word is already available. Avoid a second read through the
 	// Mach-O decoder's shared seek position in disassembly workers.
-	if m, ok := k.Wrapper.(*wrapper.MachoWrapper); ok && raw != 0 {
-		return m.SlidePointer(raw)
+	if m, ok := k.Wrapper.(*wrapper.MachoWrapper); ok {
+		if m.HasChainedFixups() {
+			return m.SlidePointerAt(raw, slot)
+		}
+		// Legacy dyld info uses GoRE's slot reader and lazy bind cache.
+		k.runtime.legacyMachOMu.Lock()
+		defer k.runtime.legacyMachOMu.Unlock()
 	}
 	if k.runtime.md == nil {
 		return raw
@@ -68,7 +75,6 @@ func (k *KnownInfo) loadRuntimeData() {
 		return
 	}
 	width, order := ptrSizeAndOrder(k.Wrapper.GoArch())
-	word := uint64(width)
 	// Indices in runtime.moduledata, in pointer-sized words. Go 1.20
 	// added covctrs, 1.26 epclntab, and 1.27 moved itabs into types.
 	gc, initIndex := 35, 0
@@ -85,6 +91,12 @@ func (k *KnownInfo) loadRuntimeData() {
 	if !k.VersionFlag.Meq120 {
 		gc = 33
 	}
+	k.scanModuleData(width, order, gc, initIndex)
+}
+
+func (k *KnownInfo) scanModuleData(width int, order binary.ByteOrder, gc, initIndex int) {
+	md := k.runtime.md
+	word := uint64(width)
 	data, bss := md.Data(), md.Bss()
 	if data.Address+data.Length < data.Address || bss.Address+bss.Length < bss.Address {
 		return
@@ -94,7 +106,7 @@ func (k *KnownInfo) loadRuntimeData() {
 			return false
 		}
 		read := func(i int) uint64 { return readPtr(buf, uint64(i)*word, width, order) }
-		ptr := func(i int) uint64 { return md.ResolvePointer(read(i), base+uint64(i)*word) }
+		ptr := func(i int) uint64 { return k.ResolveDataPointer(read(i), base+uint64(i)*word) }
 		if ptr(26) != data.Address || ptr(27) != data.Address+data.Length || ptr(gc+2) != md.Types().Address || ptr(28) != bss.Address {
 			return false
 		}
@@ -134,7 +146,7 @@ func (k *KnownInfo) loadRuntimeData() {
 			}
 			for off := uint64(0); off < block && off+word <= uint64(len(buf)); off += word {
 				base := s.Addr + start + off
-				if (off == 0 && start == 0) || readPtr(buf, off, width, order) == k.PClnTabAddr {
+				if (off == 0 && start == 0) || k.ResolveDataPointer(readPtr(buf, off, width, order), base) == k.PClnTabAddr {
 					if parse(buf[off:], base) {
 						r := k.runtime.fields
 						k.runtime.mask = k.readGCProgram(r.GCData, data.Length/word, true)

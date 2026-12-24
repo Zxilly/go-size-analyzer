@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/ZxillyFork/gore"
 	"github.com/stretchr/testify/require"
 
 	"github.com/Zxilly/go-size-analyzer/internal/entity"
@@ -194,5 +195,25 @@ func TestTableElementOutsideStringRange(t *testing.T) {
 		c.isString = func(uint64, uint64) bool { return false }
 		_, ok := c.elements(stringTableRange{stringTableTestBase, 16})
 		require.Equal(t, size == 1, ok)
+	}
+}
+
+type stringRangeModule struct{ gore.Moduledata }
+
+func (stringRangeModule) Types() gore.ModuleDataSection {
+	return gore.ModuleDataSection{Address: 0x1007}
+}
+func (stringRangeModule) NoPtrData() gore.ModuleDataSection {
+	return gore.ModuleDataSection{Address: 0x1006}
+}
+func (stringRangeModule) PCLNTab() gore.ModuleDataSection { return gore.ModuleDataSection{} }
+
+func TestStringTableEmptyExcludedRanges(t *testing.T) {
+	k := newMetadataAliasInfo()
+	k.runtime.md = stringRangeModule{}
+	k.PClnTabAddr = 0x1008
+	for _, end := range []uint64{0x1003, 0x1004, 0x1005} {
+		fields := RuntimeData{Data: 0x1004, Edata: end, BSS: 0x1004, Ebss: end}
+		require.Equal(t, end <= 0x1004, k.stringTableReadOnly(fields, false)(0x1001, 9))
 	}
 }

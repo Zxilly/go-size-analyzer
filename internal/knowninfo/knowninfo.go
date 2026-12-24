@@ -1,7 +1,6 @@
 package knowninfo
 
 import (
-	"debug/dwarf"
 	"encoding/binary"
 	"log/slog"
 	"runtime"
@@ -9,6 +8,7 @@ import (
 
 	"github.com/ZxillyFork/gore"
 
+	dwarfutil "github.com/Zxilly/go-size-analyzer/internal/dwarf"
 	"github.com/Zxilly/go-size-analyzer/internal/entity"
 	"github.com/Zxilly/go-size-analyzer/internal/wrapper"
 )
@@ -65,7 +65,7 @@ type KnownInfo struct {
 	VersionFlag VersionFlag
 
 	HasDWARF           bool
-	dwarfKinds         map[dwarf.Type]int64
+	dwarfKinds         *dwarfutil.AnalysisEntries
 	interfaceSlots     map[uint64][]*entity.Package
 	interfaceSlotHeap  []uint64
 	interfaceTargets   []interfaceTarget
@@ -84,7 +84,15 @@ func (k *KnownInfo) workers(limit int) int {
 // package claims, section mappings and recognized ranges, not the parsers
 // and indexes that produced them. Keep the caller's reader and wrapper live.
 func (k *KnownInfo) ReleaseAnalysisCaches() {
-	k.Deps.ClearCaches()
+	if k == nil {
+		return
+	}
+	if k.Deps != nil && k.Deps.Trie != nil {
+		k.Deps.ClearCaches()
+	}
+	k.interfaceSlots = nil
+	k.interfaceSlotHeap = nil
+	k.interfaceTargets = nil
 	k.Gore = nil
 	k.KnownAddr = nil
 	k.preparedTypes = nil
@@ -145,9 +153,9 @@ func (k *KnownInfo) isMainModulePackage(pkgName string) bool {
 	return pkgName == mainPath || strings.HasPrefix(pkgName, mainPath+"/")
 }
 
-func (k *KnownInfo) convertAddr(addr uint64) uint64 {
+func (k *KnownInfo) convertAddr(addr, slot uint64) uint64 {
 	if w, ok := k.Wrapper.(*wrapper.MachoWrapper); ok {
-		return w.SlidePointer(addr)
+		return w.SlidePointerAt(addr, slot)
 	}
 	return addr
 }

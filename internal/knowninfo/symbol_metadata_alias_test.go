@@ -83,3 +83,21 @@ func addMetadataAliasDefinitions(t *testing.T, k *KnownInfo, packageName string,
 		p.AddSymbol(symbol, addr)
 	}
 }
+
+func TestMethodSymbolMetadataUsesFullName(t *testing.T) {
+	k := newMetadataAliasInfo()
+	for _, name := range []string{"a", "b"} {
+		p := entity.NewPackage()
+		p.Name = name
+		k.Deps.Trie.Put(name, p)
+		fn := &entity.Function{Addr: 0x2000, CodeSize: 8, Name: "Read", FullName: name + ".(*Reader).Read", Receiver: "*Reader"}
+		fn.Init()
+		p.AddFuncIfNotExists("x.go", fn)
+	}
+	ledger := entity.NewFileLedger(8)
+	require.NoError(t, k.attributeSymbolMetadata(ledger, []wrapper.SymbolMetadata{{
+		Name: "a.(*Reader).Read", Addr: 0x2000, Type: entity.AddrTypeText,
+		Ranges: []wrapper.MetadataRange{{FileRange: entity.FileRange{Size: 8}, Source: "symbol_table"}},
+	}}))
+	require.Equal(t, map[string]uint64{"a": 8}, ledger.Finish(true).PackageSizes)
+}

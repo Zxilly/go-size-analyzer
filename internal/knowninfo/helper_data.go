@@ -43,11 +43,16 @@ func (k *KnownInfo) helperData() *helperData {
 // Reuse AnalyzeTypes' descriptor boundaries. A pointer into the middle
 // of a descriptor, an itab, or a type-shaped sequence of bytes is insufficient.
 func (d *helperData) header(addr uint64) []byte {
-	a, ok := d.symbols.Get(addr)
-	if !ok || a.SourceType != entity.AddrSourceTyp || a.Symbol == nil || !strings.HasPrefix(a.Symbol.Name, "type:") || a.Size < 48 || addr%8 != 0 {
+	head, ok := d.symbols.Get(addr)
+	if !ok || addr%8 != 0 {
 		return nil
 	}
-	return d.data(addr, 48)
+	for a := range (entity.AddrSpace{addr: head}).All {
+		if a.SourceType == entity.AddrSourceTyp && a.Symbol != nil && strings.HasPrefix(a.Symbol.Name, "type:") && a.Size >= 48 {
+			return d.data(addr, 48)
+		}
+	}
+	return nil
 }
 
 func (d *helperData) resolveRef(ref disasm.PossibleStr) uint64 {

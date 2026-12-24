@@ -218,3 +218,28 @@ func TestRuntimeRecordVersions(t *testing.T) {
 	_, ok = wasmFuncPC(28)(0x1234 << 16)
 	assert.False(t, ok, "Go 1.28 sets the top bit")
 }
+
+func TestRuntimeTypesShadowedByDwarf(t *testing.T) {
+	k := newMetadataAliasInfo()
+	p, q := entity.NewPackage(), entity.NewPackage()
+	p.Name, q.Name = "p", "q"
+	for _, size := range []uint64{8, 16} {
+		require.NotNil(t, k.KnownAddr.InsertSymbol(entity.NewSymbol("type:T", 0x1000, size, entity.AddrTypeData), p, entity.AddrSourceTyp))
+	}
+	require.NotNil(t, k.KnownAddr.InsertSymbolFromDWARF(entity.NewSymbol("other", 0x1000, 16, entity.AddrTypeData), q))
+	require.Equal(t, entity.AddrSourceDwarf, k.KnownAddr.SymbolAddrSpace[0x1000].SourceType)
+	require.Equal(t, []runtimeType{{addr: 0x1000, pkg: p}}, k.runtimeTypes())
+}
+
+func TestRuntimeDescriptorSectionOrder(t *testing.T) {
+	p := entity.NewPackage()
+	m := newRecordImage(8, binary.LittleEndian, 27, map[uint64]*entity.Package{0x123: p})
+	m.words(0, 0x123, 0x123)
+	sections := map[string]*entity.Section{
+		"b":        {Name: "__go_func", Addr: recordImageBase + 8, Size: 8, FileSize: 8},
+		"a":        {Name: ".go.func", Addr: recordImageBase, Size: 8, FileSize: 8},
+		"overflow": {Name: ".go.func", Addr: math.MaxUint64 - 4, Size: 8, FileSize: 8},
+		"empty":    {Name: ".go.func", Addr: 1, Size: 8},
+	}
+	require.Equal(t, []runtimeRecord{{addr: recordImageBase, size: 8, pkg: p}}, m.sectionDescriptors(sections, nil))
+}

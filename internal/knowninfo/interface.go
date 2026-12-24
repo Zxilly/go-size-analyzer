@@ -139,7 +139,7 @@ func (k *KnownInfo) findStaticInterfaces(md gore.Moduledata, types, itabs map[ui
 			if raw == 0 {
 				continue
 			}
-			tab := k.convertAddr(raw)
+			tab := k.convertAddr(raw, slot)
 			t := itabs[tab]
 			if t == nil {
 				t = types[tab]
@@ -151,7 +151,7 @@ func (k *KnownInfo) findStaticInterfaces(md gore.Moduledata, types, itabs map[ui
 			if rawTarget == 0 {
 				continue
 			}
-			target := k.convertAddr(rawTarget)
+			target := k.convertAddr(rawTarget, slot+word)
 			layout, ok := layouts[t.Addr]
 			if !ok {
 				layout = k.interfaceStorage(t, md.Types(), width, order)

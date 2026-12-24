@@ -1,7 +1,6 @@
 package knowninfo
 
 import (
-	"cmp"
 	"encoding/binary"
 	"log/slog"
 	"slices"
@@ -47,12 +46,7 @@ func (k *KnownInfo) CollectStringTables() {
 	}
 	// Trie traversal order varies. Spend the shared decoding and header
 	// budgets in address order so large inputs keep the same references.
-	functions := slices.SortedFunc(k.Deps.Functions, func(a, b *entity.Function) int {
-		if a.Addr != b.Addr {
-			return cmp.Compare(a.Addr, b.Addr)
-		}
-		return cmp.Compare(a.FullName, b.FullName)
-	})
+	functions := slices.SortedFunc(k.Deps.Functions, compareFunctionAddress)
 	for _, fn := range functions {
 		for ref := range fn.InstructionReferences {
 			c.observe(entity.AddrValue{Function: fn, AddrPos: *ref.AddrPos, SourceType: ref.SourceType})
@@ -96,19 +90,24 @@ func (k *KnownInfo) stringTableReadOnly(fields RuntimeData, proven bool) func(ad
 	if end := k.runtime.typePrefixEnd; proven && end > types.Address && end-types.Address < types.Length {
 		prefix = end - types.Address
 	}
-	excluded := []stringTableRange{{fields.Data, fields.Edata - fields.Data}, {fields.BSS, fields.Ebss - fields.BSS}}
-	excluded = append(excluded,
-		stringTableRange{md.NoPtrData().Address, md.NoPtrData().Length},
-		stringTableRange{types.Address, prefix},
-		stringTableRange{k.PClnTabAddr, md.PCLNTab().Length})
+	excluded := []stringTableRange{
+		{fields.Data, max(fields.Edata, fields.Data) - fields.Data},
+		{fields.BSS, max(fields.Ebss, fields.BSS) - fields.BSS},
+		{md.NoPtrData().Address, md.NoPtrData().Length},
+		{types.Address, prefix},
+		{k.PClnTabAddr, md.PCLNTab().Length},
+	}
 	// External linking can add writable C data next to the Go variables.
-	writable := k.Sects.FindSection(fields.Data, 1)
+	var writable *entity.Section
+	if fields.Edata > fields.Data {
+		writable = k.Sects.FindSection(fields.Data, 1)
+	}
 	return func(addr, size uint64) bool {
 		if !k.Sects.IsData(addr, size) || writable != nil && k.Sects.FindSection(addr, size) == writable {
 			return false
 		}
 		for _, r := range excluded {
-			if addr < r.addr+r.size && r.addr < addr+size {
+			if r.size != 0 && (addr >= r.addr && addr-r.addr < r.size || addr < r.addr && r.addr-addr < size) {
 				return false
 			}
 		}

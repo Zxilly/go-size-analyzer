@@ -428,20 +428,7 @@ func (k *KnownInfo) AnalyzeRuntimeRecords() {
 
 	masks, descriptors := r.typeRecords(k.runtimeTypes())
 	if minor >= funcDescSectionMinGo && !isWasm {
-		for _, s := range k.Sects.Sections {
-			if s.Debug || s.OnlyInMemory || (s.Name != ".go.func" && s.Name != ".data.rel.ro.go.func" && !strings.HasPrefix(s.Name, "__go_func")) {
-				continue
-			}
-			// Equality closures can also live in the type section.
-			size := min(s.Size, s.FileSize)
-			if found := r.funcDescriptors(s.Addr, size); len(found) > 0 {
-				descriptors = slices.DeleteFunc(descriptors, func(d runtimeRecord) bool {
-					return d.addr >= s.Addr && d.addr-s.Addr < size
-				})
-				descriptors = append(descriptors, found...)
-				break
-			}
-		}
+		descriptors = r.sectionDescriptors(k.Sects.Sections, descriptors)
 	}
 
 	for _, task := range tasks {
@@ -462,6 +449,33 @@ func (k *KnownInfo) AnalyzeRuntimeRecords() {
 	k.addRuntimeReferences(masks, addrSourceGCMask)
 
 	slog.Info("Runtime records analyzed", "initTasks", len(tasks), "funcDescriptors", len(descriptors), "gcMasks", len(masks))
+}
+
+// Prefer the first section in address order with verified descriptors.
+// A section can also contain equality closures already found through types.
+func (r *runtimeRecordReader) sectionDescriptors(sections map[string]*entity.Section, descriptors []runtimeRecord) []runtimeRecord {
+	var ranges []entity.AddrPos
+	for _, s := range sections {
+		if s.Debug || s.OnlyInMemory || (s.Name != ".go.func" && s.Name != ".data.rel.ro.go.func" && !strings.HasPrefix(s.Name, "__go_func")) {
+			continue
+		}
+		size := min(s.Size, s.FileSize)
+		if size != 0 && size <= ^uint64(0)-s.Addr {
+			ranges = append(ranges, entity.AddrPos{Addr: s.Addr, Size: size})
+		}
+	}
+	slices.SortFunc(ranges, func(a, b entity.AddrPos) int {
+		return cmp.Or(cmp.Compare(a.Addr, b.Addr), cmp.Compare(b.Size, a.Size))
+	})
+	for _, s := range ranges {
+		if found := r.funcDescriptors(s.Addr, s.Size); len(found) > 0 {
+			descriptors = slices.DeleteFunc(descriptors, func(d runtimeRecord) bool {
+				return d.addr >= s.Addr && d.addr-s.Addr < s.Size
+			})
+			return append(descriptors, found...)
+		}
+	}
+	return descriptors
 }
 
 func (k *KnownInfo) addRuntimeReferences(records []runtimeRecord, source entity.AddrSourceType) {
@@ -517,11 +531,18 @@ func (k *KnownInfo) functionPackages() map[uint64]*entity.Package {
 // them again would parse the whole type graph another time.
 func (k *KnownInfo) runtimeTypes() []runtimeType {
 	var types []runtimeType
-	for _, addr := range k.KnownAddr.SymbolAddrSpace {
+	for addr := range k.KnownAddr.SymbolAddrSpace.All {
 		if addr.SourceType == entity.AddrSourceTyp && addr.Symbol != nil && strings.HasPrefix(addr.Symbol.Name, "type:") {
 			types = append(types, runtimeType{addr: addr.Addr, pkg: addr.Pkg})
 		}
 	}
-	slices.SortFunc(types, func(a, b runtimeType) int { return cmp.Compare(a.addr, b.addr) })
-	return types
+	// All orders claims by address, then extent. Distinct extents may
+	// describe the same package's type.
+	slices.SortFunc(types, func(a, b runtimeType) int {
+		if a.addr != b.addr {
+			return cmp.Compare(a.addr, b.addr)
+		}
+		return cmp.Compare(packageNameOf(a.pkg), packageNameOf(b.pkg))
+	})
+	return slices.Compact(types)
 }

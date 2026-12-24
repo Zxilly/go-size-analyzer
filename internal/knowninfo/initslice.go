@@ -67,8 +67,8 @@ func (k *KnownInfo) CollectInitSlices() {
 	budget := uint64(maxInitSliceBytes + 1)
 	initializers := make(map[*entity.Function]disasm.SliceFacts)
 	headers := make(map[uint64]*initSlice)
-	packages := make(map[*entity.Package]bool)
-	for fn := range k.Deps.Functions {
+	functions := slices.SortedFunc(k.Deps.Functions, compareFunctionAddress)
+	for _, fn := range functions {
 		if fn.Package() == nil || !isPackageInit(fn) {
 			continue
 		}
@@ -80,21 +80,21 @@ func (k *KnownInfo) CollectInitSlices() {
 			initializers[fn] = facts
 		}
 		for _, s := range facts.Slices {
-			if !k.Sects.IsData(s.Addr, s.Len) {
-				continue
-			}
-			if old := headers[s.Header]; old != nil {
-				old.conflict = true
-			} else if len(headers) < maxInitSlices {
-				headers[s.Header] = &initSlice{InitSlice: s, fn: fn}
-				packages[fn.Package()] = true
-			} else {
+			if !k.addInitSlice(headers, fn, s) {
 				return
 			}
 		}
 	}
 
-	if len(headers) == 0 || len(panics) == 0 {
+	// Choose packages only after all initializers have been checked, so
+	// conflicting writes cannot change which functions spend the budget.
+	packages := make(map[*entity.Package]bool)
+	for _, s := range headers {
+		if !s.conflict {
+			packages[s.fn.Package()] = true
+		}
+	}
+	if len(packages) == 0 || len(panics) == 0 {
 		return
 	}
 	params := make(map[initSliceParam][]disasm.SliceAccess)
@@ -105,7 +105,7 @@ func (k *KnownInfo) CollectInitSlices() {
 	}
 	var pending []deferredCaller
 	callees := make(map[uint64]bool)
-	for fn := range k.Deps.Functions {
+	for _, fn := range functions {
 		if !packages[fn.Package()] {
 			continue
 		}
@@ -163,6 +163,20 @@ func (k *KnownInfo) CollectInitSlices() {
 		count++
 	}
 	slog.Info("Initialized slices analyzed", "headers", len(headers), "references", count)
+}
+
+// Keep non-data writes as conflicts too, even when they precede the
+// first file-backed initializer for this header.
+func (k *KnownInfo) addInitSlice(headers map[uint64]*initSlice, fn *entity.Function, s disasm.InitSlice) bool {
+	if old := headers[s.Header]; old != nil {
+		old.conflict = true
+		return true
+	}
+	if len(headers) >= maxInitSlices {
+		return false
+	}
+	headers[s.Header] = &initSlice{InitSlice: s, fn: fn, conflict: !k.Sects.IsData(s.Addr, s.Len)}
+	return true
 }
 
 func (s *initSlice) access(stride uint64) {

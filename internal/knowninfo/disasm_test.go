@@ -40,7 +40,7 @@ func TestNativeReferenceConsumer(t *testing.T) {
 	fn.Init()
 	pkg.AddFuncIfNotExists("main.go", fn)
 	k.dictionaries = &dictionaryFacts{callees: map[uint64]dictionaryCallee{0x2000: {pkg: pkg}}, seen: make(map[dictionaryUse]struct{})}
-	k.interfaceTargets = []interfaceTarget{{slot: 0x200}}
+	k.interfaceTargets = []interfaceTarget{{slot: 0x1b8}, {slot: 0x200}}
 
 	// Without descriptors or extra layout evidence, even a candidate
 	// with an otherwise valid size cannot be attributed.
@@ -69,6 +69,7 @@ func TestNativeReferenceConsumer(t *testing.T) {
 	})
 	require.Equal(t, 5, c.rejected)
 	require.Equal(t, 5, c.added)
+	require.Equal(t, []*entity.Package{pkg}, k.interfaceSlots[0x1b8], "copy of the interface data word")
 	require.Equal(t, []*entity.Package{pkg}, k.interfaceSlots[0x200])
 	got := make(map[uint64]entity.AddrSourceType)
 	for a := range fn.InstructionReferences {

@@ -36,7 +36,10 @@ func (k *KnownInfo) attributeSymbolMetadata(ledger *entity.FileLedger, records [
 			if addr.Symbol != nil {
 				name = addr.Symbol.Name
 			} else if addr.Function != nil && addr.Type == entity.AddrTypeText {
-				name = addr.Function.Name
+				name = addr.Function.FullName
+				if name == "" {
+					name = addr.Function.Name
+				}
 			} else {
 				// Per-function pclntab spans do not define native data symbols.
 				continue
