@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -147,7 +146,7 @@ func (k *KnownInfo) extractFunctions(e *disasm.Extractor, consume func(*entity.F
 			}
 		}
 	}
-	workers := min(runtime.GOMAXPROCS(0), 16)
+	workers := k.workers(16)
 	if workers == 1 {
 		for fn := range k.Deps.Functions {
 			extract(fn, consume)
@@ -155,32 +154,70 @@ func (k *KnownInfo) extractFunctions(e *disasm.Extractor, consume func(*entity.F
 		return
 	}
 
+	// Amortize queue operations over small functions. A large function
+	// should not delay the rest of a batch or pin a long list of references.
+	type group struct {
+		fns [32]*entity.Function
+		n   int
+	}
 	type result struct {
 		fn   *entity.Function
 		refs []disasm.PossibleStr
 	}
-	jobs := make(chan *entity.Function, 4*workers)
-	results := make(chan result, 2*workers)
-	send := func(fn *entity.Function, refs []disasm.PossibleStr) {
-		results <- result{fn, refs}
+	type batch struct {
+		results [16]result
+		n       int
 	}
+	jobs := make(chan group, workers)
+	results := make(chan batch, workers)
 	var wg sync.WaitGroup
 	for range workers {
 		wg.Go(func() {
-			for fn := range jobs {
-				extract(fn, send)
+			var b batch
+			count := 0
+			send := func(fn *entity.Function, refs []disasm.PossibleStr) {
+				b.results[b.n] = result{fn, refs}
+				b.n++
+				count += len(refs)
+				if b.n == len(b.results) || count >= 128 {
+					results <- b
+					b = batch{}
+					count = 0
+				}
+			}
+			for g := range jobs {
+				for _, fn := range g.fns[:g.n] {
+					extract(fn, send)
+				}
+			}
+			if b.n != 0 {
+				results <- b
 			}
 		})
 	}
 	go func() {
+		var g group
+		var bytes uint64
 		for fn := range k.Deps.Functions {
-			jobs <- fn
+			g.fns[g.n] = fn
+			g.n++
+			bytes += fn.CodeSize
+			if g.n == len(g.fns) || bytes >= 32<<10 {
+				jobs <- g
+				g = group{}
+				bytes = 0
+			}
+		}
+		if g.n != 0 {
+			jobs <- g
 		}
 		close(jobs)
 		wg.Wait()
 		close(results)
 	}()
-	for r := range results {
-		consume(r.fn, r.refs)
+	for b := range results {
+		for _, r := range b.results[:b.n] {
+			consume(r.fn, r.refs)
+		}
 	}
 }
