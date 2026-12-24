@@ -80,6 +80,28 @@ func sizedSymbol(name string, addr, size uint64) commonSymbol {
 	return commonSymbol{Name: name, Type: "data", Addr: u64(addr), Size: u64(size)}
 }
 
+func TestSymbolMeasuredZeroPrecedesAddressPlaceholder(t *testing.T) {
+	address, zero, grown := sizedSymbol("x", 100, 0), sizedSymbol("x", 100, 0), sizedSymbol("x", 100, 16)
+	address.Boundary, zero.Boundary, grown.Boundary = "address", "declared", "declared"
+	for name, old := range map[string]*commonResult{
+		"address first":  symbolReport(address, zero),
+		"declared first": symbolReport(zero, address),
+	} {
+		t.Run(name, func(t *testing.T) {
+			changes, notes := processSymbols(symbolReport(grown), old)
+			require.NotContains(t, diagnosticCodes(notes), "symbol_metric_unavailable")
+			require.NotContains(t, diagnosticCodes(notes), "symbol_identity_collision")
+			require.Len(t, changes, 1)
+			require.Equal(t, changeTypeChange, changes[0].ChangeType)
+			require.Equal(t, &byteChange{From: 0, To: 16, Delta: 16}, changes[0].Size)
+		})
+	}
+	address.Addr = u64(200)
+	changes, notes := processSymbols(symbolReport(grown), symbolReport(address, zero))
+	require.Empty(t, changes)
+	require.Contains(t, diagnosticCodes(notes), "symbol_identity_collision")
+}
+
 func TestStandaloneAddressOnlySymbol(t *testing.T) {
 	address, declared := sizedSymbol("x", 100, 0), sizedSymbol("x", 100, 16)
 	address.Boundary, declared.Boundary = "address", "declared"

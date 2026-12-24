@@ -277,7 +277,7 @@ func comparePackageFunctions(pkg string, old, next functionInventory, missing ma
 		allKeys[k] = true
 	}
 	// Mark ambiguous identities on both sides before matching any other keys.
-	ambiguousLegacy := map[functionKey]bool{}
+	oldCollided, newCollided := map[functionKey]bool{}, map[functionKey]bool{}
 	for key := range allKeys {
 		if len(oldKeys[key]) <= 1 && len(newKeys[key]) <= 1 {
 			continue
@@ -285,11 +285,11 @@ func comparePackageFunctions(pkg string, old, next functionInventory, missing ma
 		notes = append(notes, diagnostic{Code: "function_identity_collision", Package: pkg, Identity: key.identity(), Message: fmt.Sprintf("Function identity has %d old and %d new candidates; ambiguous entries were not compared.", len(oldKeys[key]), len(newKeys[key]))})
 		for _, i := range oldKeys[key] {
 			oldUsed[i] = true
-			ambiguousLegacy[legacyKey(old.items[i])] = true
+			oldCollided[legacyKey(old.items[i])] = true
 		}
 		for _, i := range newKeys[key] {
 			newUsed[i] = true
-			ambiguousLegacy[legacyKey(next.items[i])] = true
+			newCollided[legacyKey(next.items[i])] = true
 		}
 	}
 	add := func(o, n *commonFunction) {
@@ -317,35 +317,39 @@ func comparePackageFunctions(pkg string, old, next functionInventory, missing ma
 		oldUsed[i], newUsed[j] = true, true
 		add(&old.items[i], &next.items[j])
 	}
-	// A legacy-only collision makes every unmatched candidate ambiguous.
-	// A full-name collision only rules out fallback to a legacy-only entry.
-	ambiguous := func(f commonFunction) bool {
-		key := legacyKey(f)
-		return ambiguousLegacy[key] && (f.FullName == "" || len(oldKeys[key]) > 1 || len(newKeys[key]) > 1)
-	}
-	for i, f := range old.items {
-		if !oldUsed[i] && ambiguous(f) {
-			oldUsed[i] = true
+	// An unmatched legacy entry could refer to a collided full name or to
+	// any other unmatched instance on the opposite side. Resolve both sides
+	// before suppressing candidates so the order cannot affect the result.
+	legacyAmbiguity := func(keys map[functionKey][]int, used []bool, oppositeCollided map[functionKey]bool) map[functionKey]bool {
+		ambiguous := map[functionKey]bool{}
+		for key, indices := range keys {
+			if !key.full && (len(indices) > 1 || !used[indices[0]] && oppositeCollided[key]) {
+				ambiguous[key] = true
+			}
 		}
+		return ambiguous
 	}
-	for i, f := range next.items {
-		if !newUsed[i] && ambiguous(f) {
-			newUsed[i] = true
-		}
-	}
+	oldLegacyAmbiguous := legacyAmbiguity(oldKeys, oldUsed, newCollided)
+	newLegacyAmbiguous := legacyAmbiguity(newKeys, newUsed, oldCollided)
 	// A report schema upgrade may add full_name. Fall back only when at least
 	// one side lacks it, and the legacy identity has exactly one candidate.
-	legacyOld, legacyNew := map[functionKey][]int{}, map[functionKey][]int{}
-	for i, f := range old.items {
-		if !oldUsed[i] {
-			legacyOld[legacyKey(f)] = append(legacyOld[legacyKey(f)], i)
+	indexLegacy := func(items []commonFunction, used []bool, oppositeCollided, oppositeAmbiguous map[functionKey]bool) map[functionKey][]int {
+		remaining := map[functionKey][]int{}
+		for i, f := range items {
+			if used[i] {
+				continue
+			}
+			key := legacyKey(f)
+			if f.FullName == "" && oppositeCollided[key] || f.FullName != "" && oppositeAmbiguous[key] {
+				used[i] = true
+				continue
+			}
+			remaining[key] = append(remaining[key], i)
 		}
+		return remaining
 	}
-	for j, f := range next.items {
-		if !newUsed[j] {
-			legacyNew[legacyKey(f)] = append(legacyNew[legacyKey(f)], j)
-		}
-	}
+	legacyOld := indexLegacy(old.items, oldUsed, newCollided, newLegacyAmbiguous)
+	legacyNew := indexLegacy(next.items, newUsed, oldCollided, oldLegacyAmbiguous)
 	for key, is := range legacyOld {
 		js := legacyNew[key]
 		if len(js) == 0 {

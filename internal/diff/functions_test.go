@@ -156,6 +156,40 @@ func TestLegacyFunctionCollisionAcrossSchemas(t *testing.T) {
 	require.Contains(t, diagnosticCodes(notes), "function_identity_collision")
 }
 
+func TestFunctionCollisionWithUnmatchedFullName(t *testing.T) {
+	legacy, a, b := measured("g", 8, 0, 0), measured("g", 10, 0, 0), measured("g", 20, 0, 0)
+	legacy.FullName, a.FullName, b.FullName = "", "p.g[int]", "p.g[string]"
+	single := functionReport(legacy)
+	fullCollision := functionReport(a, a, b)
+	legacyCollision := functionReport(legacy, legacy, b)
+	empty := functionReport()
+	for _, tc := range []struct {
+		name      string
+		old, next *commonResult
+		want      changeType
+		delta     int64
+	}{
+		{"ambiguous addition", single, fullCollision, "", 0},
+		{"ambiguous removal", fullCollision, single, "", 0},
+		{"legacy already matched", single, functionReport(legacy, a, a, b), changeTypeAdd, 20},
+		{"known removal", legacyCollision, empty, changeTypeRemove, -20},
+		{"known addition", empty, legacyCollision, changeTypeAdd, 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changes, notes := processFunctions(tc.next, tc.old)
+			require.Contains(t, diagnosticCodes(notes), "function_identity_collision")
+			if tc.want == "" {
+				require.Empty(t, changes)
+				return
+			}
+			require.Len(t, changes, 1)
+			require.Equal(t, b.FullName, changes[0].FullName)
+			require.Equal(t, tc.want, changes[0].ChangeType)
+			require.Equal(t, tc.delta, changes[0].CodeSize.Delta)
+		})
+	}
+}
+
 func TestFunctionCollisionKeepsDistinctFullNameChanges(t *testing.T) {
 	a := measured("Read", 8, 0, 0)
 	a.Type, a.Receiver, a.FullName = "method", "Box", "p.Box[int].Read"

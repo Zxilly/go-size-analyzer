@@ -52,27 +52,37 @@ func indexSymbols(symbols []commonSymbol) map[symbolKey][]commonSymbol {
 		if len(group) < 2 {
 			continue
 		}
-		hasSize := false
-		sizedAt := map[uint64]bool{}
+		hasPositiveSize := false
+		measuredAt := map[uint64]uint64{}
 		for _, s := range group {
-			if s.Size != nil && *s.Size > 0 {
-				hasSize = true
-				if s.Addr != nil {
-					sizedAt[*s.Addr] = true
-				}
+			size := s.reportedSize()
+			if size == nil {
+				continue
+			}
+			hasPositiveSize = hasPositiveSize || *size > 0
+			if s.Addr != nil {
+				measuredAt[*s.Addr] = max(measuredAt[*s.Addr], *size)
 			}
 		}
 		type knownRange struct{ addr, size uint64 }
 		seen := map[knownRange]bool{}
 		index[key] = slices.DeleteFunc(group, func(s commonSymbol) bool {
-			if hasSize && s.Boundary == "address" && (s.Size == nil || *s.Size == 0) {
+			if s.Boundary == "address" && hasPositiveSize {
 				return true
 			}
-			if s.Addr == nil || s.Size == nil {
+			if s.Addr == nil {
+				return false
+			}
+			// A measured zero still supersedes a placeholder at this address.
+			size, measured := measuredAt[*s.Addr]
+			if s.Boundary == "address" && measured {
+				return true
+			}
+			if s.Size == nil {
 				return false
 			}
 			// Legacy reports lack boundary information. Require an exact address.
-			if s.Boundary == "" && *s.Size == 0 && sizedAt[*s.Addr] {
+			if s.Boundary == "" && *s.Size == 0 && size > 0 {
 				return true
 			}
 			r := knownRange{*s.Addr, *s.Size}
