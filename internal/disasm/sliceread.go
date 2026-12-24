@@ -3,6 +3,7 @@ package disasm
 import (
 	"cmp"
 	"slices"
+	"sync"
 )
 
 // sliceReadBudget bounds the blocks visited while collecting loop bodies.
@@ -55,6 +56,8 @@ func traceSliceReads(code []byte, pc uint64, arch string, calls map[uint64]strin
 		return nil
 	}
 	r.f = f
+	r.sliceReadGraph = acquireSliceReadGraph()
+	defer r.sliceReadGraph.release()
 	r.split()
 	r.order()
 	if !r.trace(stack) {
@@ -73,14 +76,45 @@ type sliceReadBlock struct {
 	in         *sliceState
 }
 
+// Keep the graph storage separate from the reader. A reader retains the input
+// bytes and tracker state, neither of which should survive a function scan.
+type sliceReadGraph struct {
+	blocks []sliceReadBlock
+	preds  []int
+	rpo    []int
+	stack  []sliceReadFrame
+}
+
+type sliceReadFrame struct{ block, edge int }
+
+var sliceReadGraphs sync.Pool
+
+func acquireSliceReadGraph() *sliceReadGraph {
+	if g, ok := sliceReadGraphs.Get().(*sliceReadGraph); ok {
+		return g
+	}
+	return new(sliceReadGraph)
+}
+
+func (g *sliceReadGraph) release() {
+	// Each block has at most two outgoing edges. This also bounds preds,
+	// the traversal stack and the reverse postorder list.
+	if cap(g.blocks) > 1024 {
+		return
+	}
+	clear(g.blocks) // an interrupted trace can leave states in unvisited blocks
+	g.blocks = g.blocks[:0]
+	g.rpo = g.rpo[:0]
+	sliceReadGraphs.Put(g)
+}
+
 type sliceReader struct {
+	*sliceReadGraph
 	f      *descriptorFlow
 	t      *sliceTracker
 	code   []byte
 	pc     uint64
 	arch   string
-	blocks []sliceReadBlock
-	rpo    []int
 	steps  map[int][]*sliceReadStep
 	budget int
 	walk   int
@@ -124,6 +158,21 @@ func (r *sliceReader) split() {
 				}
 			}
 		}
+		// Count incoming edges before assigning each block its own range
+		// of the predecessor buffer. The first loop walk starts at one.
+		for _, n := range b.next {
+			if n >= 0 {
+				r.blocks[n].seen++
+			}
+		}
+	}
+	r.preds = slices.Grow(r.preds[:0], 2*len(r.blocks))
+	space := r.preds[:2*len(r.blocks)]
+	for i := range r.blocks {
+		b := &r.blocks[i]
+		b.preds = space[:0:b.seen]
+		space = space[b.seen:]
+		b.seen = 0
 	}
 	for i := range r.blocks {
 		for _, n := range r.blocks[i].next {
@@ -135,10 +184,9 @@ func (r *sliceReader) split() {
 }
 
 func (r *sliceReader) order() {
-	type frame struct{ block, edge int }
-	visited := make([]bool, len(r.blocks))
-	visited[0] = true
-	stack := []frame{{}}
+	// A non-negative rank marks a visited block until the final numbering.
+	r.blocks[0].rank = 0
+	stack := append(r.stack[:0], sliceReadFrame{})
 	for len(stack) > 0 {
 		top := &stack[len(stack)-1]
 		if top.edge == 2 {
@@ -148,11 +196,12 @@ func (r *sliceReader) order() {
 		}
 		n := r.blocks[top.block].next[top.edge]
 		top.edge++
-		if n >= 0 && !visited[n] {
-			visited[n] = true
-			stack = append(stack, frame{block: n})
+		if n >= 0 && r.blocks[n].rank < 0 {
+			r.blocks[n].rank = 0
+			stack = append(stack, sliceReadFrame{block: n})
 		}
 	}
+	r.stack = stack
 	slices.Reverse(r.rpo)
 	for i, b := range r.rpo {
 		r.blocks[b].rank = i
