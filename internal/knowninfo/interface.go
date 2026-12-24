@@ -3,6 +3,7 @@ package knowninfo
 import (
 	"cmp"
 	"encoding/binary"
+	"maps"
 	"reflect"
 	"slices"
 
@@ -29,7 +30,17 @@ func (k *KnownInfo) recordInterfaceSlot(addr uint64, pkg *entity.Package) {
 	}
 	owners := k.interfaceSlots[addr]
 	if len(owners) == 0 && len(k.interfaceSlots) >= maxInterfaceSlots {
-		return
+		// The type scanner visits slots by address. Use the same priority
+		// for DWARF, regardless of the order in which it reports owners.
+		first := k.interfaceSlotHeap == nil
+		if first {
+			k.interfaceSlotHeap = slices.Collect(maps.Keys(k.interfaceSlots))
+		}
+		dropped := keepLowest(k.interfaceSlotHeap, addr, cmp.Compare[uint64], first)
+		if dropped == addr {
+			return
+		}
+		delete(k.interfaceSlots, dropped)
 	}
 	// Workers can report the same shared value in any order. Once the
 	// per-slot limit is reached, keep the first 64 distinct package names
@@ -85,6 +96,7 @@ func (k *KnownInfo) AnalyzeInterfaceReferences() {
 	}
 	k.interfaceTargets = nil
 	k.interfaceSlots = nil
+	k.interfaceSlotHeap = nil
 }
 
 func (k *KnownInfo) findStaticInterfaces(md gore.Moduledata, types, itabs map[uint64]*gore.GoType) {
@@ -98,6 +110,7 @@ func (k *KnownInfo) findStaticInterfaces(md gore.Moduledata, types, itabs map[ui
 	if len(mask) == 0 && len(k.interfaceSlots) == 0 {
 		return
 	}
+	defer k.matchInterfaceSlots(word)
 	// The compiler's typebits.Set marks only the second word of an
 	// interface as a GC pointer. A matching bit pattern alone is never
 	// sufficient: require an exact itab or runtime type and a slot user.
@@ -155,18 +168,37 @@ func (k *KnownInfo) findStaticInterfaces(md gore.Moduledata, types, itabs map[ui
 			if !validStorage {
 				continue
 			}
-			if len(k.interfaceSlots[slot]) == 0 {
-				if a, found := k.KnownAddr.SymbolAddrSpace.Get(slot); found && a.SourceType == entity.AddrSourceSymbol &&
-					a.Boundary == "symbol" && a.Size == 2*word {
-					k.recordInterfaceSlot(slot, a.Pkg)
-				}
-			}
 			k.interfaceTargets = append(k.interfaceTargets, interfaceTarget{slot, target, layout.size})
 			if len(k.interfaceTargets) >= maxInterfaceSlots {
 				return
 			}
 		}
 		off += n
+	}
+}
+
+// matchInterfaceSlots leaves room for every validated target before symbol
+// and instruction users arrive. A discarded DWARF candidate must not evict
+// a verified slot, even when the DWARF table itself was already full.
+func (k *KnownInfo) matchInterfaceSlots(word uint64) {
+	k.interfaceSlotHeap = nil
+	if len(k.interfaceSlots)+len(k.interfaceTargets) > maxInterfaceSlots {
+		for slot := range k.interfaceSlots {
+			if _, found := slices.BinarySearchFunc(k.interfaceTargets, slot, func(t interfaceTarget, addr uint64) int {
+				return cmp.Compare(t.slot, addr)
+			}); !found {
+				delete(k.interfaceSlots, slot)
+			}
+		}
+	}
+	for _, t := range k.interfaceTargets {
+		if len(k.interfaceSlots[t.slot]) != 0 {
+			continue
+		}
+		if a, found := k.KnownAddr.SymbolAddrSpace.Get(t.slot); found && a.SourceType == entity.AddrSourceSymbol &&
+			a.Boundary == "symbol" && a.Size == 2*word {
+			k.recordInterfaceSlot(t.slot, a.Pkg)
+		}
 	}
 }
 

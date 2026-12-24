@@ -23,59 +23,60 @@ type dictionaryReader struct {
 }
 
 type dictionaryState struct {
-	words    []uint64 // resolved contents of the proven prefix
+	words    []uint64 // resolved contents of the longest validated prefix
+	proven   uint64   // longest load from a reachable call
+	size     uint64   // proven prefix or exact symbol size
 	rejected bool
+	missing  bool // a call at this address was omitted by the work limit
 	pkgs     []*entity.Package
 }
 
 func (r *dictionaryReader) collect() []runtimeRecord {
 	bodies := make(map[uint64]dictionaryBody)
 	states := make(map[uint64]*dictionaryState)
-	// A dictionary lists the dictionaries that its function passes on. The
-	// worklist grows by those. add bounds it and drops duplicates.
-	for i := 0; i < len(r.facts.uses); i++ {
-		use := r.facts.uses[i]
-		body, ok := bodies[use.callee]
-		if !ok {
-			body = r.body(use.callee)
-			bodies[use.callee] = body
+	f := r.facts
+	roots := len(f.uses)
+	if r.expand(states, bodies, nil) {
+		// A later call contradicted an address that had already forwarded
+		// dictionaries. Rebuild reachability from the direct calls, keeping
+		// conflicting addresses rejected even in cycles. Removing edges
+		// can only shorten validated prefixes. Keep the cached words but
+		// recompute owners and lengths even for independently reached data.
+		// If the worklist filled up, pruning a rejected path could free
+		// space for an unvalidated call. Replay only admitted calls.
+		var admitted map[dictionaryUse]struct{}
+		if len(f.uses) == maxDictionaryUses {
+			admitted = f.seen
+			f.seen = make(map[dictionaryUse]struct{}, roots)
+		} else {
+			clear(f.seen)
 		}
-		state := states[use.addr]
-		if state == nil {
-			state = &dictionaryState{}
-			states[use.addr] = state
+		f.uses = f.uses[:roots]
+		f.capped = false
+		for _, use := range f.uses {
+			f.seen[use] = struct{}{}
 		}
-		if !state.rejected && body.size > uint64(len(state.words))*dictionaryWord {
-			state.words, ok = r.contents(use.addr, body.size)
-			state.rejected = !ok
+		for _, state := range states {
+			state.pkgs = state.pkgs[:0]
+			state.proven = 0
 		}
-		if state.rejected {
-			continue
-		}
-		if !slices.Contains(state.pkgs, use.pkg) {
-			state.pkgs = append(state.pkgs, use.pkg)
-		}
-		pkg := r.facts.callees[use.callee].pkg
-		for _, pass := range body.passes {
-			next := use.addr
-			if !pass.self {
-				next = state.words[pass.off/dictionaryWord]
-			}
-			r.facts.add(dictionaryUse{addr: next, callee: pass.callee, pkg: pkg})
-		}
+		r.expand(states, bodies, admitted)
 	}
 
 	var records []runtimeRecord
 	for _, addr := range slices.Sorted(maps.Keys(states)) {
 		state := states[addr]
-		// Nothing is known about a dictionary that is never loaded from. It can
-		// be empty and share the address of the next object.
-		if state.rejected || len(state.words) == 0 {
+		// An unloaded dictionary can be empty and share the address
+		// of the next object.
+		if state.rejected || state.proven == 0 {
 			continue
 		}
-		size := r.extent(addr, uint64(len(state.words))*dictionaryWord)
-		if size == 0 || !r.isData(addr, size) {
-			continue
+		size := state.size
+		if state.proven < uint64(len(state.words))*dictionaryWord {
+			size = r.extent(addr, state.proven)
+			if size < state.proven || !r.isData(addr, size) {
+				continue
+			}
 		}
 		slices.SortFunc(state.pkgs, func(a, b *entity.Package) int { return cmp.Compare(a.Name, b.Name) })
 		for _, pkg := range state.pkgs {
@@ -83,6 +84,87 @@ func (r *dictionaryReader) collect() []runtimeRecord {
 		}
 	}
 	return records
+}
+
+// expand processes calls one depth at a time. Calls at the same depth
+// agree on the required prefix before any of them can forward a pointer.
+// It reports whether a previously accepted address became invalid.
+func (r *dictionaryReader) expand(states map[uint64]*dictionaryState, bodies map[uint64]dictionaryBody, admitted map[dictionaryUse]struct{}) bool {
+	f := r.facts
+	replay := false
+	for start := 0; start < len(f.uses); {
+		calls := f.uses[start:]
+		for _, use := range calls {
+			state := states[use.addr]
+			if state == nil {
+				state = &dictionaryState{}
+				states[use.addr] = state
+			}
+			// Never interpret a partial group of uses as the full set of
+			// requirements for a dictionary at the cutoff address.
+			if f.capped && use.addr >= f.cutoff {
+				state.rejected = true
+				continue
+			}
+			body, ok := bodies[use.callee]
+			if !ok {
+				body = r.body(use.callee)
+				bodies[use.callee] = body
+			}
+			state.proven = max(state.proven, body.size)
+		}
+		start, f.capped = len(f.uses), false
+		for _, use := range calls {
+			state := states[use.addr]
+			if state.rejected {
+				continue
+			}
+			if state.proven > uint64(len(state.words))*dictionaryWord {
+				words, ok := r.contents(use.addr, state.proven)
+				if ok {
+					state.size = r.extent(use.addr, state.proven)
+					ok = state.size >= state.proven && r.isData(use.addr, state.size)
+				}
+				if !ok {
+					replay = replay || len(state.pkgs) != 0
+					state.rejected = true
+					continue
+				}
+				state.words = words
+			}
+			if !slices.Contains(state.pkgs, use.pkg) {
+				state.pkgs = append(state.pkgs, use.pkg)
+			}
+			pkg := f.callees[use.callee].pkg
+			for _, pass := range bodies[use.callee].passes {
+				next := use.addr
+				if !pass.self {
+					next = state.words[pass.off/dictionaryWord]
+				}
+				call := dictionaryUse{addr: next, callee: pass.callee, pkg: pkg}
+				if admitted != nil {
+					if _, ok := admitted[call]; !ok {
+						continue
+					}
+				}
+				if addr, dropped := f.addAt(start, call); dropped && states[addr] != nil {
+					states[addr].missing = true
+				}
+			}
+		}
+		// A dropped call can refer back to an earlier depth. Wait until
+		// all current calls have forwarded their candidates before
+		// rejecting it, so arrival order cannot affect this depth.
+		if f.capped {
+			for _, state := range states {
+				if state.missing && !state.rejected {
+					replay = replay || len(state.pkgs) != 0
+					state.rejected = true
+				}
+			}
+		}
+	}
+	return replay
 }
 
 func (r *dictionaryReader) body(entry uint64) dictionaryBody {

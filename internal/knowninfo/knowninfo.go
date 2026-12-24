@@ -62,6 +62,7 @@ type KnownInfo struct {
 	HasDWARF           bool
 	dwarfKinds         map[dwarf.Type]int64
 	interfaceSlots     map[uint64][]*entity.Package
+	interfaceSlotHeap  []uint64
 	interfaceTargets   []interfaceTarget
 	DwarfFailure       error
 	SkipSymbolMetadata bool

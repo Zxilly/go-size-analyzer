@@ -44,14 +44,37 @@ type dictionaryFacts struct {
 	callees map[uint64]dictionaryCallee
 	uses    []dictionaryUse
 	seen    map[dictionaryUse]struct{}
+
+	capped bool
+	cutoff uint64 // lowest address omitted at this depth
 }
 
 func (f *dictionaryFacts) add(use dictionaryUse) {
-	if _, ok := f.seen[use]; ok || len(f.uses) >= maxDictionaryUses {
-		return
+	f.addAt(0, use)
+}
+
+// addAt reports the address of a distinct use omitted by the work limit.
+// Only the unprocessed suffix is eligible for replacement. Direct calls
+// take priority over derived calls, then shallower calls over deeper ones.
+func (f *dictionaryFacts) addAt(start int, use dictionaryUse) (uint64, bool) {
+	if _, ok := f.seen[use]; ok {
+		return 0, false
+	}
+	if len(f.uses) == maxDictionaryUses {
+		dropped := keepLowest(f.uses[start:], use, compareDictionaryUse, !f.capped)
+		if !f.capped || dropped.addr < f.cutoff {
+			f.cutoff = dropped.addr
+		}
+		f.capped = true
+		if dropped != use {
+			delete(f.seen, dropped)
+			f.seen[use] = struct{}{}
+		}
+		return dropped.addr, true
 	}
 	f.seen[use] = struct{}{}
 	f.uses = append(f.uses, use)
+	return 0, false
 }
 
 // DictionaryCallees returns the entry of each function proven to take a
