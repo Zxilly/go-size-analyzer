@@ -71,6 +71,8 @@ func loadPipeline(reader io.ReaderAt, size uint64, options Options) (*pipeline, 
 			k.BuildInfo = &gore.BuildInfo{ModInfo: w.GetModInfo()}
 		}
 		p.wasm = w
+	default:
+		// ELF and PE wrappers already have all their input.
 	}
 
 	slog.Info("Found build info")

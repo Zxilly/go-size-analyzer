@@ -103,7 +103,7 @@ func (c *nativeReferenceConsumer) validate(ref *disasm.PossibleStr) bool {
 
 func (c *nativeReferenceConsumer) record(fn *entity.Function, ref *disasm.PossibleStr) {
 	k := c.k
-	source := entity.AddrSourceDisasm
+	var source entity.AddrSourceType
 	switch {
 	case ref.Jump:
 		source = entity.AddrSourceJumpTable
@@ -117,6 +117,8 @@ func (c *nativeReferenceConsumer) record(fn *entity.Function, ref *disasm.Possib
 	case ref.Read:
 		source = entity.AddrSourceStaticRead
 		k.RecordInterfaceLoad(ref.Addr, ref.Size, fn)
+	default:
+		source = entity.AddrSourceDisasm
 	}
 	k.KnownAddr.InsertDisasm(ref.Addr, ref.Size, fn, source)
 	if ref.Array || ref.Copy {
