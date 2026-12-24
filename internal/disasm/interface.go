@@ -143,55 +143,8 @@ func (e *Extractor) ExtractRegion(start, end uint64, whole bool) []PossibleStr {
 		return nil
 	}
 
-	code := e.text[start-e.textStart : end-e.textStart]
-
-	refs := e.Resolve(e.extractor(code, start))
-	if e.raw != nil {
-		refs = append(refs, JumpReferences(code, start, e.goarch, e.raw.ReadAddr, e.resolvePointer)...)
-	}
-	if lookup, ok := ScalarLookup(code, start, e.goarch); ok {
-		refs = append(refs, lookup)
-	}
-	refs = append(refs, CopyReferences(code, start, e.goarch)...)
-	refs = append(refs, DescriptorReferences(code, start, e.goarch, e.runtimeCalls)...)
-	sliced := SubstringReferences(code, start, e.goarch, e.runtimeCalls)
-	for _, ref := range sliced {
-		if !ref.Array {
-			ref.Check = CheckStringData
-		}
-		refs = append(refs, ref)
-	}
-	refs = append(refs, scanDomainTables(code, start, e.goarch, e.pointerTable)...)
-	arrays := scanArrayReferences(code, start, e.goarch, e.runtimeCalls, e, sliced, whole)
-	for _, a := range arrays {
-		if a.Header {
-			var ok bool
-			a, ok = e.resolveSlice(a)
-			if !ok {
-				continue
-			}
-		}
-		if e.ValidateReference(a) {
-			refs = append(refs, a)
-		}
-	}
-	if e.sliceHeader != nil && e.sliceBacking != nil {
-	nextHeader:
-		for _, candidate := range traceSliceReads(code, start, e.goarch, e.runtimeCalls, e.possibleSlice) {
-			for _, a := range arrays {
-				if a.Header && a.Addr == candidate.Addr {
-					continue nextHeader
-				}
-			}
-			if !e.sliceHeader(candidate.Addr) {
-				continue
-			}
-			if a, ok := e.resolveSlice(candidate); ok && e.sliceBacking(a.Addr, a.Size) {
-				refs = append(refs, a)
-			}
-		}
-	}
-	return refs
+	scan := nativeScan{e: e, code: e.text[start-e.textStart : end-e.textStart], pc: start}
+	return scan.run(whole)
 }
 
 // The native disassemblers and GOARCH=wasm use 8-byte Go words.
