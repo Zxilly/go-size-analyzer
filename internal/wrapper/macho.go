@@ -121,9 +121,9 @@ func (m *MachoWrapper) decodePointer(decoder *fixupchains.DyldChainedFixups, raw
 		return m.base + target
 	}
 	// IsBind's EnsureImports is read-only on our fully parsed snapshot.
-	if bind, addend, ok := decoder.IsBind(raw); ok && bind.LibOrdinal() == types.BIND_SPECIAL_DYLIB_SELF {
+	if bind, inlineAddend, ok := decoder.IsBind(raw); ok && bind.LibOrdinal() == types.BIND_SPECIAL_DYLIB_SELF {
 		if addr, found := m.selfBinds[bind.Name]; found {
-			return addr + uint64(addend)
+			return addr + bind.Addend() + uint64(inlineAddend)
 		}
 		return 0
 	}
