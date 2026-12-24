@@ -174,6 +174,12 @@ func run() error {
 		Imports:         Options.Imports,
 	}
 
+	if Options.BatchDir != "" {
+		return runBatch(options)
+	}
+	if len(Options.More) != 0 || Options.Jobs != 0 || Options.BatchMemoryMiB != 0 {
+		return errors.New("additional inputs, --jobs and --batch-memory-mib require --batch-dir")
+	}
 	specs, err := parseOutputs()
 	if err != nil {
 		return err
@@ -211,22 +217,55 @@ func run() error {
 		}
 		return commitOutputs(specs)
 	}
-	reader, err := utils.OpenBinary(Options.Binary)
-	if err != nil {
-		return fmt.Errorf("open binary %s: %w", Options.Binary, err)
+	if err := analyzeAndRender(Options.Binary, options, specs); err != nil {
+		return err
+	}
+	if err := commitOutputs(specs); err != nil {
+		return err
+	}
+	slog.Info("Printing done")
+
+	if Options.Web {
+		slog.Debug("Starting web server")
+
+		webui.HostServer(webBuf.Bytes(), Options.Listen)
+
+		url := utils.GetURLFromListen(Options.Listen)
+
+		slog.Info("Server started at " + url)
+
+		if Options.Open {
+			err = browser.OpenURL(url)
+			if err != nil {
+				slog.Warn(fmt.Sprintf("Failed to open: %v", err))
+			}
+		}
+
+		utils.WaitSignal()
 	}
 
-	r, err := internal.Analyze(Options.Binary,
+	slog.Info("Ready to exit")
+
+	return nil
+}
+
+func analyzeAndRender(input string, options internal.Options, specs []outputSpec) error {
+	reader, err := utils.OpenBinary(input)
+	if err != nil {
+		return fmt.Errorf("open binary %s: %w", input, err)
+	}
+
+	r, err := internal.Analyze(input,
 		reader,
 		uint64(reader.Len()),
 		options)
 	if err != nil {
 		_ = reader.Close()
-		return fmt.Errorf("analyze %s: %w", Options.Binary, err)
+		return fmt.Errorf("analyze %s: %w", input, err)
 	}
 
 	if err := reader.Close(); err != nil {
-		return fmt.Errorf("close %s: %w", Options.Binary, err)
+		return fmt.Errorf("close %s: %w", input, err)
 	}
 
 	if Options.Tui {
@@ -256,32 +295,6 @@ func run() error {
 			return err
 		}
 	}
-
-	if err := commitOutputs(specs); err != nil {
-		return err
-	}
-	slog.Info("Printing done")
-
-	if Options.Web {
-		slog.Debug("Starting web server")
-
-		webui.HostServer(webBuf.Bytes(), Options.Listen)
-
-		url := utils.GetURLFromListen(Options.Listen)
-
-		slog.Info("Server started at " + url)
-
-		if Options.Open {
-			err = browser.OpenURL(url)
-			if err != nil {
-				slog.Warn(fmt.Sprintf("Failed to open: %v", err))
-			}
-		}
-
-		utils.WaitSignal()
-	}
-
-	slog.Info("Ready to exit")
 
 	return nil
 }

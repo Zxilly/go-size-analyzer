@@ -128,6 +128,16 @@ $ gsa docker-compose-linux-x86_64
 
 ```
 
+#### 批量生成报告
+
+```sh
+gsa --batch-dir reports --jobs 2 --batch-memory-mib 4096 --compact bin-linux bin-macos bin-windows.exe
+```
+
+指定 `--batch-dir` 后，每个文件单独生成一份报告，如 `reports/bin-linux.json`，可用 `-f` 选择其他格式。省略该参数时，传入两个路径仍会进入差异模式。输入文件名需互不重复。全部报告生成成功后才开始替换已有文件。
+
+默认同时分析两个文件，共享可用 CPU。内存预算默认采用 Go 内存限制，根据估算占用控制并发。单个超出预算的文件会独占分析队列，实际内存仍可能超过估计值。可用 `--jobs 1` 串行分析大文件。
+
 #### 差异模式
 
 ```bash

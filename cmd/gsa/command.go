@@ -43,12 +43,17 @@ var Options struct {
 
 	Imports bool `long:"imports" help:"Try analyze package imports from source" group:"imports"`
 
+	BatchDir       string `help:"Write one report per input to this directory instead of comparing files (default format JSON)."`
+	Jobs           int    `help:"Maximum simultaneous analyses with --batch-dir (default 2)."`
+	BatchMemoryMiB int64  `name:"batch-memory-mib" help:"Soft admission budget in MiB for concurrent inputs (default Go memory limit)."`
+
 	Output []string `short:"o" help:"Write to file. Either a single path (format inferred from extension or from -f; -f conflicting with extension is an error), or one or more FORMAT=PATH pairs to emit multiple formats from a single run, e.g. -o json=a.json -o svg=a.svg. Use '-' as PATH for stdout (at most once)."`
 
 	Version kong.VersionFlag `help:"Show version"`
 
-	Binary     string `arg:"" name:"file" required:"" help:"Binary file to analyze or result json file for diff" type:"existingfile"`
-	DiffTarget string `arg:"" name:"diff file" optional:"" help:"New binary file or result json file to compare, optional" type:"existingfile"`
+	Binary     string   `arg:"" name:"file" required:"" help:"Binary file to analyze or result json file for diff" type:"existingfile"`
+	DiffTarget string   `arg:"" name:"diff file" optional:"" help:"New binary file or result json file to compare, optional" type:"existingfile"`
+	More       []string `arg:"" name:"additional files" optional:"" help:"Additional binaries for --batch-dir." type:"existingfile"`
 }
 
 func parseCommandLine() {

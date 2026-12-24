@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 
 	"github.com/Zxilly/go-size-analyzer/internal/constant"
 	"github.com/Zxilly/go-size-analyzer/internal/result"
@@ -14,13 +15,20 @@ import (
 
 var ErrTemplateInvalid = errors.New("template invalid")
 
+// A batch may render HTML concurrently on a cold template cache.
+var htmlTemplate = sync.OnceValues(webui.LoadTemplate)
+
 func HTML(r *result.Result, writer io.Writer) error {
-	parts := strings.Split(webui.GetTemplate(), constant.ReplacedStr)
+	tmpl, err := htmlTemplate()
+	if err != nil {
+		return err
+	}
+	parts := strings.Split(tmpl, constant.ReplacedStr)
 	if len(parts) != 2 {
 		return ErrTemplateInvalid
 	}
 
-	_, err := writer.Write([]byte(parts[0]))
+	_, err = writer.Write([]byte(parts[0]))
 	if err != nil {
 		return err
 	}

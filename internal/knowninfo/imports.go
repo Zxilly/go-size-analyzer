@@ -7,7 +7,6 @@ import (
 	"go/parser"
 	"go/token"
 	"log/slog"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -21,11 +20,8 @@ import (
 func (m *Dependencies) UpdateImportBy() {
 	slog.Info("Analyzing package imports...")
 
-	var (
-		maxWorkers = runtime.NumCPU()
-		eg         = errgroup.Group{}
-	)
-	eg.SetLimit(maxWorkers)
+	var eg errgroup.Group
+	eg.SetLimit(m.k.workers(16))
 
 	importedBy := xsync.NewMap[string, utils.Set[string]]()
 

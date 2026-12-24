@@ -12,3 +12,7 @@ var tmpl string
 func GetTemplate() string {
 	return tmpl
 }
+
+func LoadTemplate() (string, error) {
+	return tmpl, nil
+}

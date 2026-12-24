@@ -21,7 +21,7 @@ const BaseURL = "https://github.com/Zxilly/go-size-analyzer/releases/download/ui
 	"/index.html"
 
 func GetTemplate() string {
-	tmpl, err := readTemplate()
+	tmpl, err := LoadTemplate()
 	if err != nil {
 		utils.FatalError(err)
 	}
@@ -87,7 +87,7 @@ func getCacheFilePath() (string, error) {
 	return file, nil
 }
 
-func readTemplate() (string, error) {
+func LoadTemplate() (string, error) {
 	cacheFile, err := getCacheFilePath()
 	if err != nil {
 		return "", err
