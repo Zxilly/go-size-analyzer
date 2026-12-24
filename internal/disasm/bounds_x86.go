@@ -107,7 +107,9 @@ func boundsLowerX86(inst *x86asm.Inst, next uint64) boundsInst {
 		if inst.MemBytes > 0 && inst.MemBytes <= 16 {
 			in.width = uint8(inst.MemBytes)
 		}
-		in.load = i > 0
+		// CMP and TEST also read their first operand. In a search loop
+		// the compiler can fold one endpoint load into the comparison.
+		in.load = i > 0 || inst.Op == x86asm.CMP || inst.Op == x86asm.TEST
 		in.opaque = m.Segment != 0 || inst.AddrSize != 64
 	}
 	if _, ok := inst.Args[0].(x86asm.Rel); ok {

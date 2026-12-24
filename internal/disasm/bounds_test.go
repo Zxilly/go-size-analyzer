@@ -45,16 +45,17 @@ func TestBoundsX86(t *testing.T) {
 		before uint64 // bytes before LEAQ
 		size   uint64
 	}{
-		"byte":                {boundsLEA + "0fb60401", 0, 40},
-		"word":                {boundsLEA + "0fb70441", 0, 80},
-		"quad":                {boundsLEA + "488b04c1", 0, 320},
-		"float":               {boundsLEA + "f20f1004c1", 0, 320},
-		"address in register": {boundsLEA + "488d0cc1 488b01", 0, 320},
-		"copied index":        {"4889c2 " + boundsLEA + "0fb70451", 3, 80},
-		"spills and global":   {"44889c2450000000 4c896c2478 4c8b1d00300000 " + boundsLEA + "0fb70441 4885d2", 20, 80},
-		"two words":           {"48c1e004 " + boundsLEA + "488b1401 488b5c0108", 4, 640},
-		"two words, add":      {"48c1e004 " + boundsLEA + "488b1401 4803540108", 4, 640},
-		"one wide load":       {"48c1e004 " + boundsLEA + "0f100401", 4, 640},
+		"byte":                 {boundsLEA + "0fb60401", 0, 40},
+		"word":                 {boundsLEA + "0fb70441", 0, 80},
+		"quad":                 {boundsLEA + "488b04c1", 0, 320},
+		"float":                {boundsLEA + "f20f1004c1", 0, 320},
+		"address in register":  {boundsLEA + "488d0cc1 488b01", 0, 320},
+		"compare low endpoint": {boundsLEA + "488d14c1 8b5cc104 393a", 0, 320},
+		"copied index":         {"4889c2 " + boundsLEA + "0fb70451", 3, 80},
+		"spills and global":    {"44889c2450000000 4c896c2478 4c8b1d00300000 " + boundsLEA + "0fb70441 4885d2", 20, 80},
+		"two words":            {"48c1e004 " + boundsLEA + "488b1401 488b5c0108", 4, 640},
+		"two words, add":       {"48c1e004 " + boundsLEA + "488b1401 4803540108", 4, 640},
+		"one wide load":        {"48c1e004 " + boundsLEA + "0f100401", 4, 640},
 	} {
 		t.Run(name, func(t *testing.T) {
 			want := []PossibleStr{{Addr: 10 + test.before + 7 + 0x1000, Size: test.size, Array: true}}

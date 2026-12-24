@@ -81,6 +81,19 @@ func boundsArray(ops []arrayOp, i int, code []byte, pc uint64, arch string) (Pos
 			t.pc = at
 		}
 		if inst.kind == boundsEnd {
+			// In a binary search the second endpoint may only be read
+			// when the key is >= the first. Follow just the taken edge to
+			// its first load, with the register state at the branch.
+			if arch == "arm64" && t.mask != 0 && t.mask != uint64(1)<<t.stride-1 &&
+				next < len(ops) && ops[next].pc == at && ops[next].kind == arrayHS {
+				target := ops[next].addr
+				if target > at && target-at <= 4*boundsWindow && target-pc < uint64(len(code)) {
+					load, _ := boundsDecode(code[target-pc:], target, arch)
+					if load.mem && load.load && !t.access(load) {
+						return PossibleStr{}, false
+					}
+				}
+			}
 			return t.result(count)
 		}
 		at += uint64(size)

@@ -35,7 +35,24 @@ var (
 	long   = [10]uint32{1}
 	brief  = [5]uint32{1}
 	wide   = [9][3]uint64{{1}}
+	ranges = [513]struct{ low, high uint32 }{1: {12,16}, 400: {21,25}}
 )
+
+//go:noinline
+func search(x uint32) bool {
+	for lo, hi := 0, len(ranges); lo < hi; {
+		m := int(uint(lo+hi) >> 1)
+		r := ranges[m]
+		if x < r.low {
+			hi = m
+		} else if x > r.high {
+			lo = m+1
+		} else {
+			return true
+		}
+	}
+	return false
+}
 
 //go:noinline
 func readBytes(i int) byte { return bytes[i] }
@@ -76,6 +93,7 @@ func main() {
 	i := len(os.Args)
 	var p pair
 	readPairs(&p, i)
+	println(search(uint32(i)))
 	println(readBytes(i), readWords(i), readQuads(i), readFloats(i), readTexts(i), p.a, readBoth(i), readStack(i), readField(i))
 }
 `
@@ -147,6 +165,7 @@ func TestCompilerFixedArrays(t *testing.T) {
 		"main.readFloats": {"main.floats", 400},
 		"main.readTexts":  {"main.texts", 960},
 		"main.readPairs":  {"main.pairs", 976},
+		"main.search":     {"main.ranges", 4104},
 	}
 	reject := []string{"main.readBoth", "main.readStack", "main.readField"}
 	for _, target := range []struct{ goos, mode string }{{"linux", "exe"}, {"linux", "pie"}, {"windows", "pie"}, {"darwin", "pie"}} {
