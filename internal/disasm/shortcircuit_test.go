@@ -95,7 +95,8 @@ func TestShortCircuitARM(t *testing.T) {
 	valid[14] = 0x94000000 | (0x2000-14*4)/4
 	want := []PossibleStr{{Addr: 0x11e0, Size: 1534, Array: true}, {Addr: 0x17e0, Size: 1534, Array: true}}
 	require.Equal(t, want, boundsRefs(shortARM(valid), "arm64"))
-	for _, def := range []uint32{0xd3407c44, 0x2a0203e4, 0x53003c44, 0x39400044, 0x79400044} { // MOVWU, MOVWU, MOVHU, MOVBU, MOVHU
+	// Both forms of MOVWU, a halfword extension and two unsigned loads.
+	for _, def := range []uint32{0xd3407c44, 0x2a0203e4, 0x53003c44, 0x39400044, 0x79400044} {
 		narrow := slices.Clone(valid)
 		narrow[1] = def
 		require.Equal(t, want, boundsRefs(shortARM(narrow), "arm64"))
