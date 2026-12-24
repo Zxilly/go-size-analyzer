@@ -132,6 +132,12 @@ func (e *Extractor) SetPointerTable(expand func(PossibleStr, uint64) []PossibleS
 }
 
 func (e *Extractor) Extract(start, end uint64) []PossibleStr {
+	return e.ExtractRegion(start, end, true)
+}
+
+// ExtractRegion scans one code range. Set whole only when the range contains
+// the entire function, including its entry and all incoming branch sites.
+func (e *Extractor) ExtractRegion(start, end uint64, whole bool) []PossibleStr {
 	if start < e.textStart || end > e.textEnd || start > end {
 		slog.Debug("skipping function outside text section", "start", fmt.Sprintf("%#x", start), "end", fmt.Sprintf("%#x", end), "textStart", fmt.Sprintf("%#x", e.textStart), "textEnd", fmt.Sprintf("%#x", e.textEnd))
 		return nil
@@ -156,7 +162,7 @@ func (e *Extractor) Extract(start, end uint64) []PossibleStr {
 		refs = append(refs, ref)
 	}
 	refs = append(refs, scanDomainTables(code, start, e.goarch, e.pointerTable)...)
-	arrays := scanArrayReferences(code, start, e.goarch, e.runtimeCalls, e, sliced)
+	arrays := scanArrayReferences(code, start, e.goarch, e.runtimeCalls, e, sliced, whole)
 	for _, a := range arrays {
 		if a.Header {
 			var ok bool

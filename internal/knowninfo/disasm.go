@@ -142,7 +142,7 @@ func (k *KnownInfo) configureNativeCalls(e *disasm.Extractor, hasDescriptors boo
 func (k *KnownInfo) extractFunctions(e *disasm.Extractor, consume func(*entity.Function, []disasm.PossibleStr)) {
 	extract := func(fn *entity.Function, emit func(*entity.Function, []disasm.PossibleStr)) {
 		for region := range fn.CodeRegions {
-			if refs := e.Extract(region.Addr, region.Addr+region.Size); len(refs) > 0 {
+			if refs := e.ExtractRegion(region.Addr, region.Addr+region.Size, len(fn.Ranges) == 0); len(refs) > 0 {
 				emit(fn, refs)
 			}
 		}

@@ -14,17 +14,20 @@ var arrayBuffers opBuffer[arrayOp]
 // the element stride, pending header validation.
 // Other results name a statically addressed array and give a byte count.
 func ArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]string) []PossibleStr {
-	return scanArrayReferences(code, pc, arch, calls, nil, nil)
+	return scanArrayReferences(code, pc, arch, calls, nil, nil, true)
 }
 
-func scanArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]string, e *Extractor, sliced []PossibleStr) []PossibleStr {
+func scanArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]string, e *Extractor, sliced []PossibleStr, whole bool) []PossibleStr {
 	if len(code) > 128<<10 || pc+uint64(len(code)) < pc {
 		return nil
 	}
 	var refs []PossibleStr
-	// A masked leaf may be shorter than the smallest panic-guarded access.
-	if ref, ok := maskedArray(code, pc, arch); ok {
-		refs = append(refs, ref)
+	// A fragment can start with an AND after a range check in another
+	// fragment. Only the function entry supplies unrestricted arguments.
+	if whole {
+		if ref, ok := maskedArray(code, pc, arch); ok {
+			refs = append(refs, ref)
+		}
 	}
 	if len(calls) == 0 || len(code) < 20 {
 		return refs
@@ -68,7 +71,8 @@ func scanArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]s
 				refs = append(refs, ref)
 			}
 		case arrayCmpN, arrayCmp, arrayCmpWord:
-			if op.kind == arrayCmpN && i+1 < len(ops) && ops[i+1].kind == arrayGE {
+			// The loop proof must see every branch into the induction path.
+			if whole && op.kind == arrayCmpN && i+1 < len(ops) && ops[i+1].kind == arrayGE {
 				if ref, ok := negativeArray(ops, i, code, pc, arch); ok {
 					refs = appendBounds(refs, ref)
 				}
@@ -89,7 +93,7 @@ func scanArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]s
 			}
 			if ok {
 				refs = appendBounds(refs, ref)
-			} else {
+			} else if whole {
 				refs = parallelArrays(refs, ops, i, code, pc, arch)
 			}
 		default:
