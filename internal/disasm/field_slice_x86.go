@@ -94,8 +94,14 @@ func (f *fieldFlow) appendX86(inst *x86asm.Inst, pc uint64) bool {
 		return f.add(fieldOp{kind: fopMove, regs: [4]uint8{f.sp}, base: f.sp, value: 8, keepFlags: true})
 	default:
 	}
-	if op, ok := fieldValueX86(inst, pc); ok {
+	op, ok := fieldValueX86(inst, pc)
+	if ok {
 		return f.add(op)
+	}
+	// An indexed destination is unknown, but the stored words can still
+	// escape. appendOtherX86 handles possible aliases of the destination.
+	if op.kind == fopStore {
+		f.add(op)
 	}
 	return f.appendOtherX86(inst, pc)
 }
@@ -186,7 +192,7 @@ func fieldValueX86(inst *x86asm.Inst, pc uint64) (fieldOp, bool) {
 		}
 		x, isReg := arg.(x86asm.Reg)
 		if !store && !load || !isReg || !isXMM(arg) {
-			return op, false
+			return fieldOp{}, false
 		}
 		var ok bool
 		op.base, op.value, ok = fieldMemX86(mem, pc, inst.Len)

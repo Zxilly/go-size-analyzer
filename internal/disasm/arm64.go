@@ -44,7 +44,7 @@ func extractArm64WithCalls(code []byte, pc uint64, calls barrierCalls, mem nativ
 	for len(code) >= 4 {
 		s.clock++
 		if pc == barrierEnd {
-			s.endBarrier(25)
+			s.endBarrier(1<<16 | 1<<17 | 1<<25 | 1<<30)
 			barrierEnd = 0
 		}
 		bits := binary.LittleEndian.Uint32(code)

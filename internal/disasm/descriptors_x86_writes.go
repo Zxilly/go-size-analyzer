@@ -40,7 +40,7 @@ func descriptorWritesX86(inst *x86asm.Inst) uint32 {
 	case x86asm.CQO, x86asm.CDQ, x86asm.CWD:
 		return dx
 	case x86asm.LEAVE:
-		return bp
+		return bp | 1<<4
 	case x86asm.MOVSB, x86asm.MOVSW, x86asm.MOVSD, x86asm.MOVSQ:
 		return cx | si | di
 	case x86asm.STOSB, x86asm.STOSW, x86asm.STOSD, x86asm.STOSQ:

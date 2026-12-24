@@ -537,7 +537,7 @@ func (f *fieldFlow) store(s *fieldState, op *fieldOp) {
 			}
 		}
 	}
-	if op.base == fieldStatic {
+	if op.base == fieldStatic || op.base == fieldNone {
 		return
 	}
 	// Go stores through a pointer write the variable's own type, and the
@@ -577,8 +577,8 @@ func (f *fieldFlow) call(s *fieldState, op *fieldOp) {
 			from = fieldBottom
 		}
 	}
-	// Arguments fill the registers in order. One that was not written since
-	// the last call ends the list; a stack address behind it is left over.
+	// A register left undefined after a call does not rule out a stack
+	// address in a later argument.
 	params := f.params
 	// runtime.mapassign_faststr takes (*MapType, *Map, string). After
 	// those four words the compiler may leave a pointer to a local copy
@@ -588,7 +588,7 @@ func (f *fieldFlow) call(s *fieldState, op *fieldOp) {
 	}
 	for _, r := range params {
 		if s.regs[r].kind == fieldUndef {
-			break
+			continue
 		}
 		consider(r)
 	}
@@ -625,8 +625,15 @@ func (f *fieldFlow) header(v fieldValue) (uint64, bool) {
 }
 
 func (f *fieldFlow) recordCall(s *fieldState, target uint64) {
+	const limit = 1 << 14
+	if len(f.calls) >= limit {
+		return
+	}
+	var offsets []int64
 	for i, r := range f.params {
 		arg := s.regs[r]
+		// Positive call evidence requires a contiguous argument list.
+		// Clobber analysis in call must also consider later registers.
 		if arg.kind == fieldUndef {
 			return
 		}
@@ -638,15 +645,21 @@ func (f *fieldFlow) recordCall(s *fieldState, target uint64) {
 			count = s.regs[f.params[i+1]].off
 		}
 		start := int64(arg.off)
-		for off, v := range s.slots {
-			slot, ok := f.header(v)
+		if offsets == nil {
+			offsets = slices.Sorted(maps.Keys(s.slots))
+		}
+		for _, off := range offsets {
+			slot, ok := f.header(s.slots[off])
 			if !ok || off < start || !f.wanted(slot) {
 				continue
 			}
 			length, okLen := f.header(s.slots[off+8])
 			capacity, okCap := f.header(s.slots[off+16])
-			if okLen && okCap && length == slot+8 && capacity == slot+16 && len(f.calls) < 1<<14 {
+			if okLen && okCap && length == slot+8 && capacity == slot+16 {
 				f.calls = append(f.calls, FieldSliceCall{Target: target, Slot: slot, Offset: uint64(off - start), Arg: i, Count: count})
+				if len(f.calls) == limit {
+					return
+				}
 			}
 		}
 	}

@@ -101,7 +101,15 @@ func lowerAmd64Jump(inst x86asm.Inst, pc uint64) jumpOp {
 	}
 
 	switch inst.Op {
-	case x86asm.NOP, x86asm.PUSH:
+	case x86asm.MUL, x86asm.DIV, x86asm.IDIV:
+		return jumpOp{kind: jumpBarrier}
+	case x86asm.IMUL:
+		if inst.Args[1] == nil {
+			return jumpOp{kind: jumpBarrier}
+		}
+	case x86asm.PUSH, x86asm.POP, x86asm.XCHG, x86asm.XADD, x86asm.CMPXCHG, x86asm.CMPXCHG8B, x86asm.CMPXCHG16B:
+		return jumpOp{kind: jumpBarrier}
+	case x86asm.NOP:
 		return jumpOp{}
 	case x86asm.CALL:
 		return jumpOp{kind: jumpCall, setsFlags: true}
@@ -126,6 +134,29 @@ func lowerAmd64Jump(inst x86asm.Inst, pc uint64) jumpOp {
 		return jumpOp{setsFlags: true}
 	case x86asm.TEST, x86asm.BT, x86asm.UCOMISS, x86asm.UCOMISD, x86asm.COMISS, x86asm.COMISD, x86asm.PTEST:
 		return jumpOp{setsFlags: true}
+	default:
+	}
+
+	// A spill offset is relative to the current stack pointer.
+	if dst == 4 {
+		return jumpOp{kind: jumpBarrier}
+	}
+	if mem, ok := inst.Args[0].(x86asm.Mem); ok && mem.Base == x86asm.RSP {
+		slot, plain := x86StackSlot(mem)
+		if !plain || inst.MemBytes <= 0 || inst.MemBytes > 16 {
+			return jumpOp{kind: jumpBarrier}
+		}
+		// RMW, immediate and vector stores overwrite bytes without
+		// providing a register whose value we can trace.
+		if inst.Op != x86asm.MOV || srcWidth == 0 {
+			src = -1
+		}
+		return jumpOp{
+			kind: jumpStore, slot: slot, src: src, width: uint8(inst.MemBytes * 8),
+			setsFlags: inst.Op != x86asm.MOV && inst.Op != x86asm.NOT,
+		}
+	}
+	switch inst.Op {
 	case x86asm.LEA:
 		if mem, ok := inst.Args[1].(x86asm.Mem); ok && dstWidth == 64 {
 			if addr, ok := ripAddress(mem, pc, inst.Len); ok {
@@ -134,9 +165,6 @@ func lowerAmd64Jump(inst x86asm.Inst, pc uint64) jumpOp {
 		}
 		return write
 	case x86asm.MOV:
-		if slot, ok := x86StackSlot(inst.Args[0]); ok {
-			return jumpOp{kind: jumpStore, slot: slot, src: src, width: srcWidth}
-		}
 		if dst < 0 {
 			return jumpOp{}
 		}
@@ -148,6 +176,9 @@ func lowerAmd64Jump(inst x86asm.Inst, pc uint64) jumpOp {
 		}
 		return write
 	case x86asm.MOVZX:
+		if dstWidth < 32 {
+			return write
+		}
 		if srcWidth != 0 {
 			return jumpOp{kind: jumpCopy, dst: dst, src: src, width: srcWidth}
 		}
@@ -177,9 +208,8 @@ func lowerAmd64Jump(inst x86asm.Inst, pc uint64) jumpOp {
 			return jumpOp{}
 		}
 		return write
-	case x86asm.MUL, x86asm.DIV, x86asm.IDIV, x86asm.CDQ, x86asm.CQO, x86asm.CWD, x86asm.CWDE, x86asm.CDQE, x86asm.CBW,
+	case x86asm.CDQ, x86asm.CQO, x86asm.CWD, x86asm.CWDE, x86asm.CDQE, x86asm.CBW,
 		x86asm.CPUID, x86asm.RDTSC, x86asm.RDTSCP, x86asm.XGETBV, x86asm.SYSCALL, x86asm.LEAVE,
-		x86asm.XCHG, x86asm.XADD, x86asm.CMPXCHG, x86asm.CMPXCHG8B, x86asm.CMPXCHG16B,
 		x86asm.MOVSB, x86asm.MOVSW, x86asm.MOVSD, x86asm.MOVSQ,
 		x86asm.STOSB, x86asm.STOSW, x86asm.STOSD, x86asm.STOSQ,
 		x86asm.LODSB, x86asm.LODSW, x86asm.LODSD, x86asm.LODSQ,
@@ -188,10 +218,6 @@ func lowerAmd64Jump(inst x86asm.Inst, pc uint64) jumpOp {
 		x86asm.LOOP, x86asm.LOOPE, x86asm.LOOPNE, x86asm.JCXZ, x86asm.JECXZ, x86asm.JRCXZ:
 		// These write registers that are not their first operand.
 		return jumpOp{kind: jumpBarrier}
-	case x86asm.IMUL:
-		if inst.Args[1] == nil {
-			return jumpOp{kind: jumpBarrier}
-		}
 	default:
 	}
 	// Remaining instructions write only their first operand.

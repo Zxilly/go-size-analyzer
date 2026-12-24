@@ -135,10 +135,16 @@ func (e *Extractor) Extract(start, end uint64) []PossibleStr {
 	return e.ExtractRegion(start, end, true)
 }
 
+// CanExtractRegion reports whether [start, end) lies inside the loaded text
+// segment and can be scanned by ExtractRegion.
+func (e *Extractor) CanExtractRegion(start, end uint64) bool {
+	return e != nil && e.extractor != nil && start >= e.textStart && end <= e.textEnd && start <= end
+}
+
 // ExtractRegion scans one code range. Set whole only when the range contains
 // the entire function, including its entry and all incoming branch sites.
 func (e *Extractor) ExtractRegion(start, end uint64, whole bool) []PossibleStr {
-	if start < e.textStart || end > e.textEnd || start > end {
+	if !e.CanExtractRegion(start, end) {
 		slog.Debug("skipping function outside text section", "start", fmt.Sprintf("%#x", start), "end", fmt.Sprintf("%#x", end), "textStart", fmt.Sprintf("%#x", e.textStart), "textEnd", fmt.Sprintf("%#x", e.textEnd))
 		return nil
 	}
@@ -186,7 +192,7 @@ func (e *Extractor) Resolve(candidates []PossibleStr) []PossibleStr {
 			}
 			addr := readWord(header)
 			if macho, ok := e.raw.(*wrapper.MachoWrapper); ok {
-				addr = macho.SlidePointer(addr)
+				addr = macho.SlidePointerAt(addr, candidate.Addr)
 			}
 			candidate = PossibleStr{Addr: addr, Size: readWord(header[word:])}
 		}

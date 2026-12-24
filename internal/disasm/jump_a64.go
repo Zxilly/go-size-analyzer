@@ -81,6 +81,8 @@ func lowerArm64Jump(flow *jumpFlow, bits uint32, pc uint64) {
 			offset, base = offset<<12, pc&^0xfff
 		}
 		flow.emit(jumpOp{kind: jumpAddress, dst: rd, value: base + uint64(offset)})
+	case rd == 31 && (bits&0x3f800000 == 0x11000000 || bits&0x3fe00000 == 0x0b200000): // ADD, SUB writing SP
+		flow.emit(jumpOp{kind: jumpBarrier})
 	case bits&0xff800000 == 0x91000000 && rn != 31 && rd != 31: // ADD Xd, Xn, #imm
 		flow.emit(jumpOp{kind: jumpOffset, dst: rd, src: rn, value: uint64(bits>>10&0xfff) << (bits >> 22 & 1 * 12)})
 	case bits&0x7fe0ffe0 == 0x2a0003e0 && rm != 31: // MOV Rd, Rm
@@ -101,52 +103,50 @@ func lowerArm64Jump(flow *jumpFlow, bits uint32, pc uint64) {
 			op.kind, op.value = jumpBound, mask
 		}
 		flow.emit(op)
-	case bits&0x3b000000 == 0x39000000: // load or store, unsigned offset
-		size := uint8(8) << (bits >> 30)
-		slot := int64(bits>>10&0xfff) << (bits >> 30)
-		switch opc := bits >> 22 & 3; {
-		case bits>>26&1 != 0: // vector register
-			flow.emit(jumpOp{})
-		case opc == 0 && rn == 31:
-			flow.emit(jumpOp{kind: jumpStore, slot: slot, src: armStored(rd), width: size})
-		case opc == 0:
-			flow.emit(jumpOp{})
-		case opc == 1 && rn == 31:
-			flow.emit(jumpOp{kind: jumpLoad, dst: rd, slot: slot, width: size})
-		case opc == 1:
-			flow.emit(jumpOp{kind: jumpWrite, dst: rd, width: size})
-		default: // sign-extending load
-			flow.emit(jumpOp{kind: jumpWrite, dst: rd})
+	case bits&0x3b000000 == 0x39000000, bits&0x3b200000 == 0x38000000, bits&0x3a000000 == 0x28000000:
+		// Immediate offsets (including STUR), pairs and non-temporal pairs.
+		a, ok := decodeFieldAccess(bits)
+		if !ok || rn == 31 && (a.before || a.after) {
+			flow.emit(jumpOp{kind: jumpBarrier})
+			return
 		}
-	case bits&0x3a000000 == 0x28000000: // load or store pair
-		load, vector, second := bits>>22&1 != 0, bits>>26&1 != 0, int8(bits>>10&31)
-		slot := signExtend(bits>>15&127, 7) * 8
-		stack := rn == 31 && bits&0xff800000 == 0xa9000000 // 64-bit registers, plain offset
-		for i, reg := range []int8{rd, second} {
-			switch {
-			case vector:
-			case load && stack:
-				flow.emit(jumpOp{kind: jumpLoad, dst: reg, slot: slot + int64(i)*8, width: 64})
-			case load:
-				flow.emit(jumpOp{kind: jumpWrite, dst: reg})
-			case stack:
-				flow.emit(jumpOp{kind: jumpStore, slot: slot + int64(i)*8, src: armStored(reg), width: 64})
-			default:
+		vector := bits>>26&1 != 0
+		signLoad := !a.pair && bits>>23&1 != 0 || a.pair && bits>>30 == 1
+		regs := [2]int8{rd, int8(bits >> 10 & 31)}
+		for i, reg := range regs {
+			if i == 1 && !a.pair {
+				break
 			}
+			op := jumpOp{slot: int64(a.offset) + int64(i)*int64(a.width), width: uint8(a.width * 8)}
+			switch {
+			case !a.load && rn == 31:
+				op.kind, op.src = jumpStore, armStored(reg)
+				if vector {
+					op.src = -1
+				}
+			case a.load && !vector:
+				op.kind, op.dst = jumpWrite, reg
+				if signLoad {
+					op.width = 0
+				} else if rn == 31 {
+					op.kind = jumpLoad
+				}
+			}
+			flow.emit(op)
 		}
-		if rn != 31 && bits>>23&1 != 0 { // pre- and post-indexed forms
+		if a.before || a.after {
 			flow.emit(jumpOp{kind: jumpWrite, dst: rn})
 		}
-	case bits&0x3fe00c00 == 0x38000000, bits&0x3fe00c00 == 0x38200800: // STUR, STR (register)
-		flow.emit(jumpOp{})
-	case bits&0x3b000000 == 0x38000000: // other single-register loads and stores, and atomics
-		// Writeback forms change the base, and atomics return through Rt.
-		if rn != 31 && bits>>21&1 == 0 && bits>>10&1 != 0 {
-			flow.emit(jumpOp{kind: jumpWrite, dst: rn})
+	case bits&0x3fe00c00 == 0x38200800: // STR (register)
+		if rn == 31 {
+			flow.emit(jumpOp{kind: jumpBarrier})
+		} else {
+			flow.emit(jumpOp{})
 		}
+	case bits&0x3b000000 == 0x38000000: // register-offset loads and atomics
 		size := uint8(0)
-		if bits&0x3f600c00 == 0x38600800 || bits&0x3fe00c00 == 0x38400000 {
-			size = 8 << (bits >> 30) // zero-extending LDR (register) and LDUR
+		if bits&0x3fe00c00 == 0x38600800 {
+			size = 8 << (bits >> 30) // zero-extending LDR (register)
 		}
 		flow.emit(jumpOp{kind: jumpWrite, dst: rd, width: size})
 	case bits&0x3f000000 == 0x08000000: // exclusive and acquire/release accesses

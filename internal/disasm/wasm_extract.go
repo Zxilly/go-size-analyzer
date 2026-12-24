@@ -6,6 +6,8 @@ import (
 	"github.com/eliben/watgo/wasmir"
 )
 
+const wasmCopyHeaderBudget = 1 << 16
+
 type wasmValue struct {
 	word     trackedWord
 	relative bool
@@ -20,6 +22,14 @@ func (e *Extractor) ExtractWasm(body []wasmir.Instruction) []PossibleStr {
 	word := e.wordSize()
 	s.wordSize = int64(word)
 	s.constantPointers = true
+	remaining := wasmCopyHeaderBudget
+	// Allocate identities on first use. Neither index space has a fixed
+	// upper bound below the other, including on a 32-bit host.
+	nextBase := 0
+	fresh := func() wasmValue {
+		nextBase++
+		return wasmValue{relative: true, base: nextBase}
+	}
 	var stack []wasmValue
 	locals := map[uint32]wasmValue{}
 	globals := map[uint32]wasmValue{}
@@ -52,19 +62,21 @@ func (e *Extractor) ExtractWasm(body []wasmir.Instruction) []PossibleStr {
 		case wasmir.InstrLocalGet:
 			v, ok := locals[inst.LocalIndex]
 			if !ok {
-				v = wasmValue{relative: true, base: int(inst.LocalIndex) + 1}
+				v = fresh()
+				locals[inst.LocalIndex] = v
 			}
 			push(v)
 		case wasmir.InstrGlobalGet:
 			v, ok := globals[inst.GlobalIndex]
 			if !ok {
-				v = wasmValue{relative: true, base: int(inst.GlobalIndex) + 1024}
+				v = fresh()
+				globals[inst.GlobalIndex] = v
 			}
 			push(v)
 		case wasmir.InstrLocalSet, wasmir.InstrLocalTee:
 			v := pop()
 			if !v.relative && v.word.kind == wordUnknown {
-				v = wasmValue{relative: true, base: int(s.clock) + 2048}
+				v = fresh()
 			}
 			locals[inst.LocalIndex] = v
 			if inst.Kind == wasmir.InstrLocalTee {
@@ -103,7 +115,11 @@ func (e *Extractor) ExtractWasm(body []wasmir.Instruction) []PossibleStr {
 				delta = 0 - delta
 			}
 			if a.relative {
-				a.offset += int64(delta)
+				if inst.Kind == wasmir.InstrI32Add || inst.Kind == wasmir.InstrI32Sub {
+					a.offset = int64(int32(a.offset + int64(delta)))
+				} else {
+					a.offset += int64(delta)
+				}
 				push(a)
 			} else if a.word.kind == wordConstant {
 				n := a.word.value + delta
@@ -155,20 +171,24 @@ func (e *Extractor) ExtractWasm(body []wasmir.Instruction) []PossibleStr {
 			if word == 4 && value.word.kind == wordConstant {
 				value.word.value = uint64(uint32(value.word.value))
 			}
-			if addr.relative {
+			if inst.MemoryOffset > math.MaxUint32 {
+				s.stores = [16]memoryWord{}
+			} else if addr.relative {
 				s.store(addr.base, addr.offset+int64(inst.MemoryOffset), value.word)
-			} else if addr.word.kind == wordConstant {
+			} else if addr.word.kind == wordConstant && addr.word.value <= math.MaxUint32-inst.MemoryOffset {
 				s.store(0, int64(addr.word.value+inst.MemoryOffset), value.word)
 			} else {
 				s.stores = [16]memoryWord{}
 			}
 		case wasmir.InstrMemoryCopy:
 			length, source, _ := pop(), pop(), pop()
-			if !source.relative && !length.relative && source.word.kind == wordConstant && length.word.kind == wordConstant && inst.MemoryIndex == 0 && inst.SourceMemoryIndex == 0 {
+			if !source.relative && !length.relative && source.word.kind == wordConstant && length.word.kind == wordConstant && inst.MemoryIndex == 0 && inst.SourceMemoryIndex == 0 &&
+				source.word.value <= math.MaxUint32 && length.word.value <= 1<<32-source.word.value {
 				s.result[PossibleStr{Addr: source.word.value, Size: length.word.value, Copy: true}] = struct{}{}
 				// The compiler copies static aggregates with memory.copy. Inspect
-				// pointer-aligned headers with a bounded amount of work per copy.
-				for offset := uint64(0); offset+2*word <= min(length.word.value, 64*1024); offset += word {
+				// pointer-aligned headers with both per-copy and per-function limits.
+				for offset := uint64(0); remaining > 0 && offset+2*word <= min(length.word.value, 64*1024); offset += word {
+					remaining--
 					s.result[PossibleStr{Addr: source.word.value + offset, Header: true}] = struct{}{}
 				}
 			}

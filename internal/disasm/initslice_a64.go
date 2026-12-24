@@ -107,10 +107,10 @@ func (t *sliceTracker) memoryA64(ins, writes uint32) {
 		if ins>>13&7 != 3 {
 			at = t.opaque() // extended from 32 bits
 		}
-	case ins&0x3a000000 == 0x28000000 && (size == 2 || vector && size < 3): // pairs
-		load, count, n = ins>>22&1 != 0, 2, 8
-		if vector {
-			n = 4 << size
+	case ins&0x3a000000 == 0x28000000 && (size == 0 || size == 2 || vector && size == 1): // pairs
+		load, count, n = ins>>22&1 != 0, 2, 4<<size
+		if !vector && size == 2 {
+			n = 8
 		}
 		if ins>>23&3 != 1 {
 			at = t.sum(base, sliceConst(uint64(signExtend(ins>>15&0x7f, 7))*n), 1)

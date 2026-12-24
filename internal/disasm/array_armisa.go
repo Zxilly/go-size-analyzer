@@ -163,7 +163,7 @@ func arrayDecodeARM(ops []arrayOp, code []byte, pc uint64) []arrayOp {
 			}
 		case ins&0xfffffc00 == 0x91000400:
 			op.kind = arrayInc // ADD #1
-		case ins&0xffc00000 == 0x8b000000: // ADD with shifted register
+		case ins&0xffe00000 == 0x8b000000: // ADD with shifted register
 			shift := ins >> 10 & 63
 			if shift <= 6 {
 				op.kind = arrayAdd

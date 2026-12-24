@@ -187,9 +187,12 @@ func compressedStackX86(inst *x86asm.Inst, op *substringOp) {
 
 func compressedStackARM(ins uint32, in boundsInst, op *substringOp) {
 	switch slot := int64(ins>>10&4095) * 8; {
-	case ins&0x3f80001f == 0x1100001f: // ADD, SUB immediate to SP
+	case ins == 0xd10023fd: // SUB X29, SP, #8 sets up the frame pointer
+	case ins&0x3f80001f == 0x1100001f, ins&0x3fe0001f == 0x0b20001f: // ADD, SUB to SP
 		op.stack = compressedClobber
-	case ins&0xff8003e0 == 0x910003e0: // ADD SP, #offset, Rd
+	case ins&0xff8003e0 == 0xd10003e0: // SUB Rd, SP, #offset
+		op.stack, op.slot = compressedAddress, 0
+	case ins&0xff8003e0 == 0x910003e0: // ADD Rd, SP, #offset
 		op.stack, op.slot = compressedAddress, int64(in.imm)
 	case ins&0x3fe003e0 == 0x0b2003e0: // ADD using SP and an extended register
 		op.stack, op.slot = compressedAddress, 0

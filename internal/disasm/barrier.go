@@ -40,10 +40,10 @@ func (s *wordTracker) beginBarrier() {
 	}
 }
 
-func (s *wordTracker) endBarrier(scratch int) {
+func (s *wordTracker) endBarrier(scratch uint32) {
 	s.regs = [32]trackedWord{}
 	for i := range s.stores {
-		if s.stores[i].base == scratch {
+		if scratch&(1<<s.stores[i].base) != 0 {
 			s.stores[i].word = trackedWord{}
 		} else {
 			s.stores[i].word.age = s.clock

@@ -177,6 +177,19 @@ func decodeFieldAccess(ins uint32) (a fieldAccess, ok bool) {
 func (f *fieldFlow) appendMemoryA64(ins uint32) bool {
 	rn := uint8(ins >> 5 & 31)
 	vector := ins>>26&1 == 1
+	switch {
+	case ins&0xfffffc00 == 0xc89ffc00: // STLR Xt, [Xn]
+		return f.add(fieldOp{kind: fopStore, base: rn, n: 1, regs: [4]uint8{fieldDataA64(ins, 0)}, keepFlags: true})
+	case ins&0xffe00c00 == 0xf8200800, ins&0xffe00c00 == 0x3ca00800: // STR Xt or Qt, [Xn, Xm]
+		op := fieldOp{kind: fopStore, base: fieldNone, n: 1, regs: [4]uint8{fieldDataA64(ins, 0)}, keepFlags: true}
+		if vector {
+			v := fieldVector + 2*uint8(ins&31)
+			op.n, op.regs = 2, [4]uint8{v, v + 1}
+		}
+		f.add(op)
+		f.add(fieldOp{kind: fopWild, base: fieldDataA64(ins, 16), keepFlags: true})
+		return f.add(fieldOp{kind: fopWild, base: rn, keepFlags: true})
+	}
 	a, ok := decodeFieldAccess(ins)
 	if !ok {
 		writes := descriptorWritesA64(ins)

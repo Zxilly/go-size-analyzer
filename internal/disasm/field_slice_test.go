@@ -125,3 +125,60 @@ func TestFieldSliceDuffClobbers(t *testing.T) {
 		t.Errorf("slots = %+v", state.slots)
 	}
 }
+
+func TestFieldSliceEscapedArguments(t *testing.T) {
+	f := fieldFlow{params: []uint8{0, 3, 1}, sp: 4, escaped: fieldTop, index: make(map[fieldSymbol]uint32)}
+	s := f.entry()
+	s.regs[0] = fieldValue{} // undefined first argument
+	s.regs[1] = fieldValue{kind: fieldFrame, off: ^uint64(63)}
+	s.slots[-24] = s.regs[3]
+	f.call(s, &fieldOp{kind: fopCall})
+	if len(s.slots) != 0 {
+		t.Fatal("missed pointer in later argument")
+	}
+}
+
+func TestFieldSliceEscapedStores(t *testing.T) {
+	for name, code := range map[string][]byte{
+		"amd64":   {0x48, 0x89, 0x44, 0xcb, 0x08}, // MOV [RBX+RCX*8+8],RAX
+		"arm64":   descA64{0xf8226820}.bytes(),    // STR X0,[X1,X2]
+		"release": descA64{0xc89ffc20}.bytes(),    // STLR X0,[X1]
+	} {
+		f := fieldFlow{sp: 4, bp: 5, escaped: fieldTop}
+		var ok bool
+		if name == "amd64" {
+			ok = f.decodeX86(code, 0)
+		} else {
+			ok = f.decodeA64(code, 0)
+		}
+		if !ok {
+			t.Fatalf("%s: decode failed", name)
+		}
+		s := f.entry()
+		s.regs[0] = fieldValue{kind: fieldFrame, off: ^uint64(63)}
+		for i := range f.ops {
+			f.step(s, &f.ops[i], 0)
+		}
+		s.regs[0] = fieldValue{}
+		s.slots[-24], s.slots[-80] = fieldValue{kind: fieldConst}, fieldValue{kind: fieldConst}
+		f.call(s, &fieldOp{kind: fopCall})
+		if len(s.slots) != 1 || s.slots[-80].kind != fieldConst {
+			t.Errorf("%s: escaped=%d slots=%v", name, f.escaped, s.slots)
+		}
+	}
+}
+
+func TestFieldSliceCallOrderAtLimit(t *testing.T) {
+	f := fieldFlow{params: []uint8{0, 1}, sp: 4, index: make(map[fieldSymbol]uint32), wanted: func(uint64) bool { return true }, calls: make([]FieldSliceCall, 1<<14-1)}
+	s := f.entry()
+	s.regs[1] = fieldValue{kind: fieldFrame}
+	for _, off := range []int64{48, 0} {
+		for i := range int64(3) {
+			s.slots[off+8*i] = f.symbol(fieldSymbol{kind: symLoad, addr: fieldValue{kind: fieldAddr, off: 0x1000 + uint64(off+8*i)}})
+		}
+	}
+	f.recordCall(s, 100)
+	if len(f.calls) != 1<<14 || f.calls[len(f.calls)-1].Slot != 0x1000 {
+		t.Fatal("expected earliest complete header")
+	}
+}

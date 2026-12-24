@@ -90,8 +90,16 @@ func (r *sliceReader) testRange(cond sliceReadCond) {
 	if step == nil || step.head != r.rpo[r.rank] {
 		return
 	}
+	// loopWrites marked the blocks that lead back to this head. Exactly
+	// one successor must continue the loop, on the in-range condition.
+	next := r.blocks[step.head].next
+	inside := func(n int) bool { return n >= 0 && r.blocks[n].seen == r.walk }
+	taken := inside(next[1])
+	if taken == inside(next[0]) {
+		return
+	}
 	if !step.up {
-		step.tested = t.y == sliceConst(0) && (cond == sliceReadGreater || cond == sliceReadLessEqual)
+		step.tested = t.y == sliceConst(0) && (taken && cond == sliceReadGreater || !taken && cond == sliceReadLessEqual)
 		return
 	}
 	n, scale, ok := t.y.single()
@@ -99,5 +107,5 @@ func (r *sliceReader) testRange(cond sliceReadCond) {
 		return
 	}
 	step.header = t.origins[n].off
-	step.tested = cond == sliceReadLess || cond == sliceReadGreaterEqual
+	step.tested = taken && cond == sliceReadLess || !taken && cond == sliceReadGreaterEqual
 }

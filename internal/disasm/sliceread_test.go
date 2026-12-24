@@ -103,6 +103,7 @@ func TestSliceReadRange(t *testing.T) {
 	for name, change := range map[string][2]byte{
 		"capacity instead of length": {10, 0x02},
 		"unread pointer":             {18, 0x1e},
+		"inverted branch":            {29, 0x7e},
 		"unrelated test":             {28, 0xdb},
 		"load crosses stride":        {22, 0x04},
 		"pointer moves back":         {22, 0xe8},
@@ -115,4 +116,20 @@ func TestSliceReadRange(t *testing.T) {
 		bad[change[0]] = change[1]
 		require.Empty(t, SliceReadReferences(bad, 0x1000, "amd64", nil), name)
 	}
+}
+
+func TestSliceReadRangeForwardExit(t *testing.T) {
+	// TEST CX,CX; JLE exit; load; advance pointer; decrement CX; JMP test.
+	code := sliceReadBytes(t, "488b15f90f0000488b0dfa0f00004885c97e0c488b1a4883c21848ffc9ebefc3")
+	require.Equal(t, []PossibleStr{{Addr: 0x2000, Size: 24, Header: true, Array: true}}, SliceReadReferences(code, 0x1000, "amd64", nil))
+	code[17] = 0x7f // JG exit
+	require.Empty(t, SliceReadReferences(code, 0x1000, "amd64", nil))
+}
+
+func TestSliceReadRangeCountUp(t *testing.T) {
+	// Count from AX = 0, advance DX by 24, and branch back while AX < CX.
+	code := sliceReadBytes(t, "488b15f90f0000488b0dfa0f000031c0eb0a488b1a4883c21848ffc04839c87cf1c3")
+	require.Equal(t, []PossibleStr{{Addr: 0x2000, Size: 24, Header: true, Array: true}}, SliceReadReferences(code, 0x1000, "amd64", nil))
+	code[31] = 0x7d // JGE body
+	require.Empty(t, SliceReadReferences(code, 0x1000, "amd64", nil))
 }

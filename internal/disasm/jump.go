@@ -16,7 +16,7 @@ const (
 //
 // The Go compiler never records a table length, so it is derived from the
 // instructions that bound the index: an unsigned guard, a mask, a bit-field
-// extraction or a byte-wide zero extension. A table is reported only when all
+// extraction or a byte or halfword zero extension. A table is reported only when all
 // of its entries resolve to instruction boundaries inside the same function.
 //
 // read returns file-backed bytes at a virtual address. resolve maps the raw
@@ -266,7 +266,7 @@ type jumpState struct {
 	reg   int8 // register holding the index, or -1 when it is in slot
 	slot  int64
 	width uint8  // only these low bits of the location reach the index
-	limit uint64 // entry count implied by a later zero extension
+	limit uint64 // tightest entry count from later guards or zero extensions
 	flags jumpLimit
 	// Bounds proven for registers since they were last written. They apply once
 	// the index is found to be a copy or a spill of that register.
@@ -307,7 +307,7 @@ func (s *jumpSearch) walk(i int, st jumpState) (uint64, jumpVerdict) {
 	for {
 		s.steps++
 		if s.steps > maxJumpSteps {
-			return 0, jumpUnknown
+			return st.unbounded()
 		}
 		falls := i > 0 && !s.flow.ops[i-1].terminates()
 		preds := s.flow.preds[i]
@@ -369,11 +369,14 @@ func (st *jumpState) apply(op jumpOp, taken bool) (uint64, jumpVerdict) {
 	case jumpDispatch:
 		// Reached through a resolved table, whose index was in range.
 		if op.src == st.reg {
-			return op.entries, jumpKnown
+			return st.bounded(op.entries)
 		}
 		st.hints[op.src] = jumpHint{count: op.entries, width: 64}
 	case jumpCall:
 		if st.reg >= 0 {
+			if st.limit != 0 {
+				return st.unbounded()
+			}
 			// Go has no callee-saved registers. This is a call that never
 			// returns, such as a bounds panic, laid out before a live block.
 			return 0, jumpImpossible
@@ -397,16 +400,20 @@ func (st *jumpState) apply(op jumpOp, taken bool) (uint64, jumpVerdict) {
 			return 0, jumpContinue
 		}
 		if op.src == st.reg && op.width >= st.width {
-			return count, jumpKnown
+			// A preceding zero extension may be tighter than this guard.
+			st.constrain(count)
+			return 0, jumpContinue
 		}
 		if old := st.hints[op.src]; old.count == 0 || count < old.count {
 			st.hints[op.src] = jumpHint{count: count, width: op.width}
 		}
 	case jumpStore:
-		if st.reg >= 0 || op.slot != st.slot {
+		if st.reg >= 0 || op.slot+int64(op.width/8) <= st.slot || st.slot+int64((st.width+7)/8) <= op.slot {
 			return 0, jumpContinue
 		}
-		if op.src < 0 || op.width < st.width {
+		// Only a store starting at the reload and covering every tracked bit
+		// can tell us which register held the index.
+		if op.slot != st.slot || op.src < 0 || op.width < st.width {
 			return st.unbounded()
 		}
 		return st.move(op.src)
@@ -423,19 +430,19 @@ func (st *jumpState) undoWrite(op jumpOp) (uint64, jumpVerdict) {
 	if op.dst != st.reg {
 		return 0, jumpContinue
 	}
-	// A narrow comparison covers the whole index if this write cleared the bits
-	// above it.
-	if hint.count != 0 && op.width != 0 && hint.width >= op.width {
-		return hint.count, jumpKnown
-	}
-	if op.kind == jumpBound && op.value < maxJumpEntries {
-		return op.value + 1, jumpKnown
-	}
 	if op.width != 0 {
 		st.width = min(st.width, op.width)
-		if op.width <= 8 {
-			st.limit = 1 << op.width
+		if st.width <= 16 {
+			st.constrain(1 << st.width)
 		}
+	}
+	// A narrow comparison covers the whole index if this write cleared
+	// the bits above it.
+	if hint.count != 0 && op.width != 0 && hint.width >= st.width {
+		st.constrain(hint.count)
+	}
+	if op.kind == jumpBound && op.value < maxJumpEntries {
+		return st.bounded(op.value + 1)
 	}
 	switch op.kind {
 	case jumpCopy:
@@ -451,9 +458,22 @@ func (st *jumpState) undoWrite(op jumpOp) (uint64, jumpVerdict) {
 func (st *jumpState) move(reg int8) (uint64, jumpVerdict) {
 	st.reg, st.slot = reg, 0
 	if hint := st.hints[reg]; hint.count != 0 && hint.width >= st.width {
-		return hint.count, jumpKnown
+		st.constrain(hint.count)
 	}
 	return 0, jumpContinue
+}
+
+func (st *jumpState) constrain(count uint64) {
+	if st.limit == 0 || count < st.limit {
+		st.limit = count
+	}
+}
+
+func (st *jumpState) bounded(count uint64) (uint64, jumpVerdict) {
+	if st.limit != 0 {
+		count = min(count, st.limit)
+	}
+	return count, jumpKnown
 }
 
 func (st *jumpState) unbounded() (uint64, jumpVerdict) {

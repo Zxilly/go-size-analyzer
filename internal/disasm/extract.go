@@ -50,7 +50,7 @@ func extractAmd64WithCalls(code []byte, pc uint64, calls barrierCalls, mem nativ
 	for len(code) > 0 {
 		s.clock++
 		if pc == barrierEnd {
-			s.endBarrier(11)
+			s.endBarrier(1 << 11)
 			barrierEnd = 0
 		}
 		if !decodeX86(&inst, code) {
@@ -87,6 +87,9 @@ func extractAmd64WithCalls(code []byte, pc uint64, calls barrierCalls, mem nativ
 				s.reset()
 			}
 		case x86asm.MOVUPS, x86asm.MOVUPD, x86asm.MOVDQU, x86asm.MOVDQA, x86asm.MOVAPS:
+			if _, store := inst.Args[0].(x86asm.Mem); store {
+				s.stores = [16]memoryWord{}
+			}
 			// Static aggregate copies can carry an entire string header in XMM.
 			if mem, ok := inst.Args[1].(x86asm.Mem); ok && mem.Index == 0 && mem.Segment == 0 {
 				addr, known := ripAddress(mem, pc, inst.Len)
@@ -100,7 +103,7 @@ func extractAmd64WithCalls(code []byte, pc uint64, calls barrierCalls, mem nativ
 				}
 			}
 		case x86asm.LEA:
-			if mem, ok := inst.Args[1].(x86asm.Mem); ok {
+			if mem, ok := inst.Args[1].(x86asm.Mem); ok && inst.DataSize == 64 {
 				if addr, ok := ripAddress(mem, pc, inst.Len); ok {
 					w = trackedWord{kind: wordAddress, value: addr}
 				}
@@ -123,7 +126,7 @@ func extractAmd64WithCalls(code []byte, pc uint64, calls barrierCalls, mem nativ
 			}
 			if dst >= 0 {
 				if inst.DataSize == 32 {
-					if w.kind == wordLoad {
+					if w.kind != wordConstant {
 						w = trackedWord{}
 					} else {
 						w.value = uint64(uint32(w.value))
@@ -133,9 +136,14 @@ func extractAmd64WithCalls(code []byte, pc uint64, calls barrierCalls, mem nativ
 				if w.kind != wordUnknown {
 					s.registerPairs(amd64ABI[:], amd64Position[dst])
 				}
-			} else if mem, ok := inst.Args[0].(x86asm.Mem); ok && inst.DataSize == 64 && mem.Index == 0 {
-				if barrierEnd <= pc || mem.Base != x86asm.R11 {
-					s.store(x86Register(mem.Base), mem.Disp, w)
+			} else if mem, ok := inst.Args[0].(x86asm.Mem); ok {
+				base := x86Register(mem.Base)
+				if inst.MemBytes <= 0 || mem.Index != 0 || mem.Segment != 0 || base < 0 {
+					s.stores = [16]memoryWord{}
+				} else if inst.MemBytes != 8 {
+					s.clobber(base, mem.Disp, int64(inst.MemBytes))
+				} else if barrierEnd <= pc || mem.Base != x86asm.R11 {
+					s.store(base, mem.Disp, w)
 				}
 			} else if _, ok := inst.Args[0].(x86asm.Reg); ok {
 				s.reset()

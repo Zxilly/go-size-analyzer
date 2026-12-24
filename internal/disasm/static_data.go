@@ -29,7 +29,7 @@ func (e *Extractor) SetRuntimeCalls(calls map[uint64]string, resolve func(uint64
 // with an initialized slice header. Element stride comes from indexed loads.
 // Only amd64 and arm64 feed this path.
 func (e *Extractor) resolveSlice(a PossibleStr) (PossibleStr, bool) {
-	if e.resolvePointer == nil || e.dataCheck == nil || a.Size == 0 || a.Addr%8 != 0 || a.Addr+24 < a.Addr || !e.dataCheck(a.Addr, 24) {
+	if e.raw == nil || e.resolvePointer == nil || e.dataCheck == nil || a.Size == 0 || a.Addr%8 != 0 || a.Addr+24 < a.Addr || !e.dataCheck(a.Addr, 24) {
 		return PossibleStr{}, false
 	}
 	buf, err := e.raw.ReadAddr(a.Addr, 24)
@@ -50,7 +50,7 @@ func (e *Extractor) resolveSlice(a PossibleStr) (PossibleStr, bool) {
 // VisitArrayStrings follows the compiler's string-key table, including
 // binary strings. Check the entire array before publishing any references.
 func (e *Extractor) VisitArrayStrings(a PossibleStr, visit func(uint64, uint64)) {
-	if e.resolvePointer == nil || !a.Array || !a.StringElements || a.Size%16 != 0 || a.Size > 1<<20 || !e.ValidateReference(a) {
+	if e.raw == nil || e.resolvePointer == nil || !a.Array || !a.StringElements || a.Size%16 != 0 || a.Size > 1<<20 || !e.ValidateReference(a) {
 		return
 	}
 	buf, err := e.raw.ReadAddr(a.Addr, a.Size)

@@ -137,3 +137,86 @@ func TestSeparateJumpTables(t *testing.T) {
 	require.Equal(t, []PossibleStr{second, first}, separateJumpTables([]PossibleStr{second, first, first}))
 	require.Equal(t, []PossibleStr{second}, separateJumpTables([]PossibleStr{loose, second}))
 }
+
+func TestArm64JumpLoadExtension(t *testing.T) {
+	for ins, width := range map[uint32]uint8{
+		0x38626820: 8, 0x78626820: 16, // LDRB, LDRH
+		0x38e26820: 0, 0x78e26820: 0, // LDRSB W, LDRSH W
+	} {
+		var f jumpFlow
+		lowerArm64Jump(&f, ins, 0)
+		require.Equal(t, []jumpOp{{kind: jumpWrite, width: width}}, f.ops, "%#x", ins)
+	}
+}
+
+func TestArm64JumpSpillClobbers(t *testing.T) {
+	for ins, valid := range map[uint32]bool{
+		0x29010be1: false,                    // STP W1,W2,[SP,#8]
+		0xa8008be1: false,                    // STNP X1,X2,[SP,#8]
+		0xa8000be1: false,                    // STNP X1,X2,[SP] (second word)
+		0x2d010be1: false,                    // STP S1,S2,[SP,#8]
+		0x6d000be1: false,                    // STP D1,D2,[SP]
+		0xad000be1: false,                    // STP Q1,Q2,[SP]
+		0xf800c3e1: false,                    // STUR X1,[SP,#12]
+		0xb80063e1: false,                    // STUR W1,[SP,#6]
+		0x910043ff: false, 0xd10043ff: false, // ADD/SUB SP,SP,#16
+		0x29000be1: true, 0xf80103e1: true, // adjacent stores
+	} {
+		// Guard X0, spill it to [SP,#8], overwrite, reload and dispatch.
+		f := lowerArm64Jumps(descA64{0xf100081f, 0x54000108, 0xf90007e0, ins, 0xf94007e0, 0xf860783b, 0xd61f0360}.bytes(), jumpTestCode)
+		f.link()
+		n, ok := f.entryCount(len(f.ops) - 1)
+		require.Equal(t, valid, ok, "%#x", ins)
+		if ok {
+			require.Equal(t, uint64(3), n)
+		}
+		f.release()
+	}
+}
+
+func TestAmd64JumpSpillClobbers(t *testing.T) {
+	for name, middle := range map[string]string{
+		"push": "50", "pop": "59", "add sp": "4883c410", "sub sp": "4883ec10", "lea sp": "488d642410", "leave": "c9",
+		"add slot": "4801442408", "inc slot": "48ff442408", "and slot": "488364240801",
+		"byte": "8844240f", "word": "6689442407", "dword": "8944240c", "immediate": "c644240901",
+		"indexed": "4889040c", "adjacent": "89442410",
+	} {
+		// CMP RAX,2; JA outside; MOV [RSP+8],RAX; ...; MOV RAX,[RSP+8]; JMP [RCX+RAX*8]
+		code := sliceReadBytes(t, "4883f802777f4889442408"+middle+"488b442408ff24c1")
+		f := lowerAmd64Jumps(code, jumpTestCode)
+		f.link()
+		n, ok := f.entryCount(len(f.ops) - 1)
+		require.Equal(t, name == "adjacent", ok, name)
+		if ok {
+			require.Equal(t, uint64(3), n)
+		}
+		f.release()
+	}
+}
+
+func TestAmd64JumpExtensionBounds(t *testing.T) {
+	for prefix, want := range map[string]uint64{
+		"660fb6c1": 0, "660fb601": 0, "660fb60424": 0, // MOVZX AX, byte
+		"0fb601":                   256, // MOVZX EAX, byte
+		"0fb601483d00040000777f":   256, // wider guard after load
+		"0fb701483d00000200777f":   65536,
+		"0fb601483d02000000777f":   3,
+		"4881f900040000777f0fb6c1": 256, // wider guard before copy
+	} {
+		f := lowerAmd64Jumps(sliceReadBytes(t, prefix+"ff24c1"), jumpTestCode)
+		f.link()
+		n, ok := f.entryCount(len(f.ops) - 1)
+		require.Equal(t, want != 0, ok, prefix)
+		require.Equal(t, want, n, prefix)
+		f.release()
+	}
+}
+
+func TestAmd64JumpImplicitWrite(t *testing.T) {
+	// MULQ [RSP+8] changes RAX even though the memory operand is read-only.
+	f := lowerAmd64Jumps(sliceReadBytes(t, "4883f802777f48f7642408ff24c1"), jumpTestCode)
+	defer f.release()
+	f.link()
+	_, ok := f.entryCount(len(f.ops) - 1)
+	require.False(t, ok)
+}

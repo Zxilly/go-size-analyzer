@@ -1,5 +1,10 @@
 package disasm
 
+import (
+	"cmp"
+	"slices"
+)
+
 type wordKind uint8
 
 const (
@@ -98,17 +103,22 @@ func (s *wordTracker) registerPairs(abi []int, i int) {
 	}
 }
 
+// Unknown bases may alias. For the same base, discard only overlapping
+// bytes, including partial overwrites starting inside a tracked word.
+func (s *wordTracker) clobber(base int, offset, size int64) {
+	for i := range s.stores {
+		item := &s.stores[i]
+		if item.base != base || item.offset < offset+size && offset < item.offset+s.wordSize {
+			item.word = trackedWord{}
+		}
+	}
+}
+
 func (s *wordTracker) store(base int, offset int64, w trackedWord) {
 	if base < 0 {
 		return
 	}
-	// Unknown object bases may alias. Retain only stores through the same
-	// base, rather than joining evidence across intervening aliasing writes.
-	for i := range s.stores {
-		if s.stores[i].base != base {
-			s.stores[i].word = trackedWord{}
-		}
-	}
+	s.clobber(base, offset, s.wordSize)
 	w.age = s.clock
 	index := 0
 	for i := range s.stores {
@@ -146,6 +156,24 @@ func (s *wordTracker) candidates() []PossibleStr {
 	for p := range s.result {
 		out = append(out, p)
 	}
+	// A single address may be a header, load and copy source.
+	slices.SortFunc(out, func(a, b PossibleStr) int {
+		if a.Addr != b.Addr {
+			return cmp.Compare(a.Addr, b.Addr)
+		}
+		if c := cmp.Or(cmp.Compare(a.Size, b.Size), cmp.Compare(a.TypeAddr, b.TypeAddr), cmp.Compare(a.DictCallee, b.DictCallee)); c != 0 {
+			return c
+		}
+		for _, pair := range [][2]bool{{a.Header, b.Header}, {a.Read, b.Read}, {a.Copy, b.Copy}} {
+			if pair[0] != pair[1] {
+				if pair[0] {
+					return 1
+				}
+				return -1
+			}
+		}
+		return 0
+	})
 	return out
 }
 
