@@ -43,7 +43,6 @@ type sliceStackOp struct {
 // to hold it on every iteration. Each closing edge has to confirm this. If one
 // does not, the function is traced again without the assumption.
 type sliceSpills struct {
-	ops []sliceStackOp
 	// limit is the lowest frame address that is taken. Variables above it may
 	// change through a pointer.
 	limit  uint64
@@ -91,10 +90,17 @@ func (r *sliceReader) prepareSpills() {
 	if !loop || !slices.ContainsFunc(r.f.ops, func(op descriptorOp) bool { return op.kind == descriptorCall || op.kind == descriptorHelper }) {
 		return
 	}
-	s := &sliceSpills{ops: make([]sliceStackOp, len(r.f.ops)), limit: ^uint64(0), failed: make(map[sliceHeldKey]bool)}
+	s := &sliceSpills{limit: ^uint64(0), failed: make(map[sliceHeldKey]bool)}
+	n := len(r.f.ops)
+	r.frameOps = slices.Grow(r.frameOps[:0], n)[:n]
+	decode := sliceStackX86
+	if r.arch == "arm64" {
+		decode = sliceStackA64
+	}
 	for i, op := range r.f.ops {
 		switch op.kind {
 		case descriptorCall, descriptorHelper, descriptorStop, descriptorJump, descriptorBranch:
+			r.frameOps[i] = sliceStackOp{}
 			continue
 		default:
 		}
@@ -102,16 +108,13 @@ func (r *sliceReader) prepareSpills() {
 		if i+1 < len(r.f.ops) {
 			end = int(r.f.ops[i+1].offset)
 		}
-		decode := sliceStackX86
-		if r.arch == "arm64" {
-			decode = sliceStackA64
-		}
-		s.ops[i] = decode(r.code[op.offset:end])
-		if s.ops[i].kind == sliceStackAddress {
+		frame := decode(r.code[op.offset:end])
+		r.frameOps[i] = frame
+		if frame.kind == sliceStackAddress {
 			if i == 0 && r.arch == "amd64" && stackCheckX86(r.code) {
 				continue
 			}
-			s.limit = min(s.limit, s.ops[i].off)
+			s.limit = min(s.limit, frame.off)
 		}
 	}
 	r.spills = s
@@ -177,7 +180,7 @@ func (r *sliceReader) keepSlots(closed bool) {
 		}
 		b := &r.blocks[n]
 		for i := b.start; i < b.end; i++ {
-			switch op := &r.spills.ops[i]; op.kind {
+			switch op := &r.frameOps[i]; op.kind {
 			case sliceStackUnknown:
 				r.t.slots = nil
 			case sliceStackStore:

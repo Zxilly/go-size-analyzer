@@ -79,10 +79,11 @@ type sliceReadBlock struct {
 // Keep the graph storage separate from the reader. A reader retains the input
 // bytes and tracker state, neither of which should survive a function scan.
 type sliceReadGraph struct {
-	blocks []sliceReadBlock
-	preds  []int
-	rpo    []int
-	stack  []sliceReadFrame
+	blocks   []sliceReadBlock
+	preds    []int
+	rpo      []int
+	stack    []sliceReadFrame
+	frameOps []sliceStackOp // one per instruction when tracking spills
 }
 
 type sliceReadFrame struct{ block, edge int }
@@ -101,6 +102,9 @@ func (g *sliceReadGraph) release() {
 	// the traversal stack and the reverse postorder list.
 	if cap(g.blocks) > 1024 {
 		return
+	}
+	if cap(g.frameOps) > maxPooledOps {
+		g.frameOps = nil
 	}
 	clear(g.blocks) // an interrupted trace can leave states in unvisited blocks
 	g.blocks = g.blocks[:0]
@@ -338,7 +342,7 @@ func (r *sliceReader) block(b *sliceReadBlock) {
 			if r.spills == nil {
 				step(t, code, r.pc+uint64(op.offset), op.writes)
 			} else {
-				frame := &r.spills.ops[i]
+				frame := &r.frameOps[i]
 				r.spill(frame)
 				step(t, code, r.pc+uint64(op.offset), op.writes)
 				r.reload(frame)

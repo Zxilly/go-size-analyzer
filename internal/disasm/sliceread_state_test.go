@@ -57,3 +57,28 @@ func TestSliceReaderPredecessors(t *testing.T) {
 		require.Zero(t, r.blocks[i].seen)
 	}
 }
+
+func TestSliceReaderSpillReuse(t *testing.T) {
+	f := descriptorFlow{ops: []descriptorOp{
+		{offset: 0, kind: descriptorJump, value: 1},
+		{offset: 1, kind: descriptorCall},
+		{offset: 2, kind: descriptorBranch, value: 1},
+		{offset: 3, kind: descriptorStop},
+	}}
+	require.True(t, f.link(4, 0, nil, "amd64"))
+	r := sliceReader{sliceReadGraph: acquireSliceReadGraph(), f: &f, code: make([]byte, 4), arch: "amd64"}
+	defer r.sliceReadGraph.release()
+	r.split()
+	r.order()
+	// Branches and calls are skipped by the decoder. They must not pick
+	// up writes made by instructions in the previous function.
+	r.frameOps = make([]sliceStackOp, len(f.ops))
+	for i := range r.frameOps {
+		r.frameOps[i].kind = sliceStackStore
+	}
+	r.prepareSpills()
+	require.NotNil(t, r.spills)
+	for i := range r.frameOps {
+		require.Zero(t, r.frameOps[i])
+	}
+}
