@@ -242,24 +242,19 @@ func (p *pointerFlow) pointerReadSize(i int) uint64 {
 }
 
 func tracePointerReads(code []byte, pc uint64, arch string, loads []uint64) []uint64 {
-	if len(loads) == 0 || len(loads) > 32 || len(code) > descriptorCodeLimit || pc+uint64(len(code)) < pc {
-		return nil
-	}
-	decode, access, stack := descriptorDecodeX86, pointerAccessX86, uint8(5)
-	if arch == "arm64" {
-		decode, access, stack = descriptorDecodeA64, pointerAccessARM, 32
-	} else if arch != "amd64" {
+	if len(loads) == 0 || len(loads) > 32 || !validDescriptorRange(code, pc) {
 		return nil
 	}
 	f := acquireDescriptorFlow()
 	defer f.release()
-	if !decode(f, code, pc) || !f.link(uint64(len(code)), pc, nil, arch) {
+	if !f.decodeAndLink(code, pc, arch, nil) {
 		return nil
 	}
-	p := pointerFlow{ops: f.ops, mem: make([]pointerAccess, len(f.ops)), stack: stack, pc: pc, budget: 1 << 17}
-	p.code, p.condition = code, sliceReadConditionX86
+	p := pointerFlow{ops: f.ops, mem: make([]pointerAccess, len(f.ops)), code: code, pc: pc, budget: 1 << 17}
+	access := pointerAccessX86
+	p.condition, p.stack = sliceReadConditionX86, 5
 	if arch == "arm64" {
-		p.condition = sliceReadConditionA64
+		access, p.condition, p.stack = pointerAccessARM, sliceReadConditionA64, 32
 	}
 	for i, op := range f.ops {
 		p.mem[i] = access(code[op.offset:])

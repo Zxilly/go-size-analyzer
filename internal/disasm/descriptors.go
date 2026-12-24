@@ -82,31 +82,29 @@ var descriptorBuffers = sync.Pool{New: func() any { return new(descriptorFlow) }
 // table edge into a block that also has direct predecessors is not seen; the
 // address found still reaches the call along a direct path.
 func DescriptorReferences(code []byte, pc uint64, arch string, calls map[uint64]string) []PossibleStr {
-	if len(calls) == 0 || len(code) > descriptorCodeLimit || pc+uint64(len(code)) < pc {
+	if len(calls) == 0 || !validDescriptorRange(code, pc) {
 		return nil
 	}
-	var decode func(*descriptorFlow, []byte, uint64) bool
-	var typeReg, destReg uint8
+	const typeReg = 0 // RAX or R0
+	var destReg uint8
 	switch arch {
 	case "amd64":
 		if !descriptorCandidateX86(code, pc, calls) {
 			return nil
 		}
-		decode, typeReg, destReg = descriptorDecodeX86, 0, 3 // RAX, RBX
+		destReg = 3 // RBX
 	case "arm64":
 		if !descriptorCandidateA64(code, pc, calls) {
 			return nil
 		}
-		decode, typeReg, destReg = descriptorDecodeA64, 0, 1 // R0, R1
+		destReg = 1 // R1
 	default:
 		return nil
 	}
 
 	f := acquireDescriptorFlow()
 	defer f.release()
-	// A missed instruction boundary could hide a branch or a register write,
-	// so do not use part of a function.
-	if !decode(f, code, pc) || !f.link(uint64(len(code)), pc, calls, arch) {
+	if !f.decodeAndLink(code, pc, arch, calls) {
 		return nil
 	}
 	f.budget = 16*len(f.ops) + 1024
@@ -197,6 +195,30 @@ type descriptorFlow struct {
 	walk     uint32
 	budget   int
 	indirect bool
+}
+
+// Check the span before even the cheap candidate scans. Some passes accept
+// empty ranges, so the minimum size is left to the caller.
+func validDescriptorRange(code []byte, pc uint64) bool {
+	return len(code) <= descriptorCodeLimit && pc+uint64(len(code)) >= pc
+}
+
+func (f *descriptorFlow) decode(code []byte, pc uint64, arch string) bool {
+	switch arch {
+	case "amd64":
+		return descriptorDecodeX86(f, code, pc)
+	case "arm64":
+		return descriptorDecodeA64(f, code, pc)
+	default:
+		return false
+	}
+}
+
+// A missed instruction boundary could hide a branch or register write.
+// Link only a complete decode. Each pass decides whether indirect jumps
+// invalidate its proof.
+func (f *descriptorFlow) decodeAndLink(code []byte, pc uint64, arch string, calls map[uint64]string) bool {
+	return f.decode(code, pc, arch) && f.link(uint64(len(code)), pc, calls, arch)
 }
 
 func acquireDescriptorFlow() *descriptorFlow {

@@ -32,11 +32,11 @@ func SliceReadReferences(code []byte, pc uint64, arch string, calls map[uint64]s
 }
 
 func traceSliceReads(code []byte, pc uint64, arch string, calls map[uint64]string, header func(uint64) bool) []PossibleStr {
-	if len(code) == 0 || len(code) > descriptorCodeLimit || pc+uint64(len(code)) < pc {
+	if len(code) == 0 || !validDescriptorRange(code, pc) {
 		return nil
 	}
 	r := sliceReader{code: code, pc: pc, arch: arch, budget: sliceReadBudget}
-	decode, stack := descriptorDecodeX86, 4
+	stack := 4
 	switch arch {
 	case "amd64":
 		if !sliceReadCandidateX86(code, pc, header) {
@@ -46,13 +46,13 @@ func traceSliceReads(code []byte, pc uint64, arch string, calls map[uint64]strin
 		if !sliceReadCandidateA64(code, pc, header) {
 			return nil
 		}
-		decode, stack = descriptorDecodeA64, 31
+		stack = 31
 	default:
 		return nil
 	}
 	f := acquireDescriptorFlow()
 	defer f.release()
-	if !decode(f, code, pc) || len(f.ops) == 0 || !f.link(uint64(len(code)), pc, calls, arch) || f.indirect {
+	if !f.decodeAndLink(code, pc, arch, calls) || len(f.ops) == 0 || f.indirect {
 		return nil
 	}
 	r.f = f

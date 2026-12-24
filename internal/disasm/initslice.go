@@ -56,25 +56,19 @@ const (
 // that cannot be decoded completely, or that has an indirect jump, yields
 // nothing. calls maps runtime entry points to names without "runtime.".
 func InitSliceFacts(code []byte, pc uint64, arch string, calls map[uint64]string) (SliceFacts, bool) {
-	if len(code) == 0 || len(code) > descriptorCodeLimit || pc+uint64(len(code)) < pc {
-		return SliceFacts{}, false
-	}
-	decode := descriptorDecodeX86
-	step := sliceStepX86
-	stack := 4
-	switch arch {
-	case "amd64":
-	case "arm64":
-		decode, step, stack = descriptorDecodeA64, sliceStepA64, 31
-	default:
+	if len(code) == 0 || !validDescriptorRange(code, pc) {
 		return SliceFacts{}, false
 	}
 	f := acquireDescriptorFlow()
 	defer f.release()
-	if !decode(f, code, pc) || !f.link(uint64(len(code)), pc, calls, arch) || f.indirect {
+	if !f.decodeAndLink(code, pc, arch, calls) || f.indirect {
 		return SliceFacts{}, false
 	}
 
+	step, stack := sliceStepX86, 4
+	if arch == "arm64" {
+		step, stack = sliceStepA64, 31
+	}
 	t := newSliceTracker(stack)
 	for r := range t.regs {
 		t.regs[r] = t.value(sliceOrigin{kind: sliceEntry, reg: uint8(r)})

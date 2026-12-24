@@ -3,21 +3,12 @@ package disasm
 // StaticAddresses visits directly materialized addresses in a short function.
 // An address alone gives no size. The caller must validate the pointed-to data.
 func StaticAddresses(code []byte, pc uint64, arch string, visit func(addr, at uint64)) {
-	if len(code) == 0 || len(code) > descriptorCodeLimit || pc+uint64(len(code)) < pc {
+	if len(code) == 0 || !validDescriptorRange(code, pc) {
 		return
 	}
 	f := acquireDescriptorFlow()
 	defer f.release()
-	switch arch {
-	case "amd64":
-		if !descriptorDecodeX86(f, code, pc) {
-			return
-		}
-	case "arm64":
-		if !descriptorDecodeA64(f, code, pc) {
-			return
-		}
-	default:
+	if !f.decode(code, pc, arch) {
 		return
 	}
 	for i, op := range f.ops {

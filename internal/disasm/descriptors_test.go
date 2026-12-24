@@ -89,12 +89,38 @@ func (c descA64) call(a uint64) descA64 {
 	return c.add(0x94000000 | uint32((a-descPC-uint64(len(c))*4)/4)&0x3ffffff)
 }
 
-func (c descA64) refs(h string) []PossibleStr {
+func (c descA64) bytes() []byte {
 	var code []byte
 	for _, w := range c {
 		code = binary.LittleEndian.AppendUint32(code, w)
 	}
-	return DescriptorReferences(code, descPC, "arm64", descriptorCalls(h))
+	return code
+}
+
+func (c descA64) refs(h string) []PossibleStr {
+	return DescriptorReferences(c.bytes(), descPC, "arm64", descriptorCalls(h))
+}
+
+func TestDescriptorPassOrder(t *testing.T) {
+	calls := descriptorCalls("typeAssert")
+	calls[descHelper+4] = "typedmemmove"
+	// The indirect tail precludes whole-function slice facts. Both direct
+	// calls before it still have known arguments, in instruction order.
+	for arch, code := range map[string][]byte{
+		"amd64": descX86{}.rax(descB).call(descHelper).rbx(descB).rax(descA).call(descHelper+4).raw(0xff, 0xe1),
+		"arm64": descA64{}.addr(0, descB).call(descHelper).addr(1, descB).addr(0, descA).call(descHelper + 4).add(0xd61f0220).bytes(),
+	} {
+		t.Run(arch, func(t *testing.T) {
+			want := []PossibleStr{{Addr: descB, Helper: TypeAssert}, {Addr: descB, TypeAddr: descA, Helper: TypedMemMove}}
+			require.Equal(t, want, DescriptorReferences(code, descPC, arch, calls))
+			_, ok := InitSliceFacts(code, descPC, arch, calls)
+			require.False(t, ok)
+			var addresses []uint64
+			StaticAddresses(code, descPC, arch, func(addr, _ uint64) { addresses = append(addresses, addr) })
+			require.Equal(t, []uint64{descB, descB, descA}, addresses)
+			require.Equal(t, want, DescriptorReferences(code, descPC, arch, calls))
+		})
+	}
 }
 
 func TestDescriptorA64(t *testing.T) {

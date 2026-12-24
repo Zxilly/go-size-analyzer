@@ -17,20 +17,12 @@ func (e *Extractor) MapPointerStores(start, end uint64) []MapPointerStore {
 }
 
 func mapPointerStores(code []byte, pc uint64, arch string, calls map[uint64]string) []MapPointerStore {
-	if len(code) == 0 || len(code) > descriptorCodeLimit || pc+uint64(len(code)) < pc || len(calls) == 0 {
-		return nil
-	}
-	decode := descriptorDecodeX86
-	switch arch {
-	case "amd64":
-	case "arm64":
-		decode = descriptorDecodeA64
-	default:
+	if len(code) == 0 || !validDescriptorRange(code, pc) || len(calls) == 0 {
 		return nil
 	}
 	f := acquireDescriptorFlow()
 	defer f.release()
-	if !decode(f, code, pc) || !f.link(uint64(len(code)), pc, calls, arch) || f.indirect {
+	if !f.decodeAndLink(code, pc, arch, calls) || f.indirect {
 		return nil
 	}
 	f.budget = 16*len(f.ops) + 1024
