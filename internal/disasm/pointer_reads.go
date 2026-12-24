@@ -251,8 +251,9 @@ func tracePointerReads(code []byte, pc uint64, arch string, loads []uint64) []ui
 	} else if arch != "amd64" {
 		return nil
 	}
-	var f descriptorFlow
-	if !decode(&f, code, pc) || !f.link(uint64(len(code)), pc, nil, arch) {
+	f := acquireDescriptorFlow()
+	defer f.release()
+	if !decode(f, code, pc) || !f.link(uint64(len(code)), pc, nil, arch) {
 		return nil
 	}
 	p := pointerFlow{ops: f.ops, mem: make([]pointerAccess, len(f.ops)), stack: stack, pc: pc, budget: 1 << 17}

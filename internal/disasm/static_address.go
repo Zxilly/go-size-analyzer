@@ -6,14 +6,15 @@ func StaticAddresses(code []byte, pc uint64, arch string, visit func(addr, at ui
 	if len(code) == 0 || len(code) > descriptorCodeLimit || pc+uint64(len(code)) < pc {
 		return
 	}
-	var f descriptorFlow
+	f := acquireDescriptorFlow()
+	defer f.release()
 	switch arch {
 	case "amd64":
-		if !descriptorDecodeX86(&f, code, pc) {
+		if !descriptorDecodeX86(f, code, pc) {
 			return
 		}
 	case "arm64":
-		if !descriptorDecodeA64(&f, code, pc) {
+		if !descriptorDecodeA64(f, code, pc) {
 			return
 		}
 	default:

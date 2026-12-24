@@ -102,12 +102,8 @@ func DescriptorReferences(code []byte, pc uint64, arch string, calls map[uint64]
 		return nil
 	}
 
-	f, ok := descriptorBuffers.Get().(*descriptorFlow)
-	if !ok {
-		f = new(descriptorFlow)
-	}
+	f := acquireDescriptorFlow()
 	defer f.release()
-	f.reset()
 	// A missed instruction boundary could hide a branch or a register write,
 	// so do not use part of a function.
 	if !decode(f, code, pc) || !f.link(uint64(len(code)), pc, calls, arch) {
@@ -203,9 +199,18 @@ type descriptorFlow struct {
 	indirect bool
 }
 
+func acquireDescriptorFlow() *descriptorFlow {
+	f, ok := descriptorBuffers.Get().(*descriptorFlow)
+	if !ok {
+		return new(descriptorFlow)
+	}
+	f.reset()
+	return f
+}
+
 func (f *descriptorFlow) reset() {
 	f.ops, f.edges, f.pending = f.ops[:0], f.edges[:0], f.pending[:0]
-	f.walk, f.indirect = 0, false
+	f.walk, f.indirect, f.budget = 0, false, 0
 }
 
 func (f *descriptorFlow) release() {

@@ -49,12 +49,8 @@ func traceSliceReads(code []byte, pc uint64, arch string, calls map[uint64]strin
 	default:
 		return nil
 	}
-	f, ok := descriptorBuffers.Get().(*descriptorFlow)
-	if !ok {
-		f = new(descriptorFlow)
-	}
+	f := acquireDescriptorFlow()
 	defer f.release()
-	f.reset()
 	if !decode(f, code, pc) || len(f.ops) == 0 || !f.link(uint64(len(code)), pc, calls, arch) || f.indirect {
 		return nil
 	}

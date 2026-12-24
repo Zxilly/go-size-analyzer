@@ -28,12 +28,8 @@ func mapPointerStores(code []byte, pc uint64, arch string, calls map[uint64]stri
 	default:
 		return nil
 	}
-	f, ok := descriptorBuffers.Get().(*descriptorFlow)
-	if !ok {
-		f = new(descriptorFlow)
-	}
+	f := acquireDescriptorFlow()
 	defer f.release()
-	f.reset()
 	if !decode(f, code, pc) || !f.link(uint64(len(code)), pc, calls, arch) || f.indirect {
 		return nil
 	}
