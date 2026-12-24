@@ -24,6 +24,9 @@ func stackCheckX86(code []byte) bool {
 }
 
 func arrayCandidateX86(code []byte, pc uint64, calls map[uint64]string) bool {
+	if negativeCandidateX86(code) {
+		return true
+	}
 	// Reject functions without a matching runtime call before decoding.
 	var hasBounds bool
 	for i := 0; i+5 <= len(code); {

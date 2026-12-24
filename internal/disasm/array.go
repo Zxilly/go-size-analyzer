@@ -62,6 +62,11 @@ func scanArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]s
 				refs = append(refs, ref)
 			}
 		case arrayCmpN, arrayCmp, arrayCmpWord:
+			if op.kind == arrayCmpN && i+1 < len(ops) && ops[i+1].kind == arrayGE {
+				if ref, ok := negativeArray(ops, i, code, pc, arch); ok {
+					refs = appendBounds(refs, ref)
+				}
+			}
 			if i+2 >= len(ops) || op.kind != arrayCmpWord && !indexGuard(ops, ops[i+1], calls) {
 				continue
 			}

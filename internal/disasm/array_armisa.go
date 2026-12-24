@@ -6,6 +6,10 @@ func arrayCandidateARM(code []byte, pc uint64, calls map[uint64]string) bool {
 	table := -1 // latest ADRP
 	for i := 0; i+4 <= len(code); i += 4 {
 		ins := arrayLE.Uint32(code[i:])
+		// MOVN followed by a jump to the loop comparison.
+		if ins&0xffe00000 == 0x92800000 && i+8 <= len(code) && arrayLE.Uint32(code[i+4:])&0xfc000000 == 0x14000000 {
+			return true
+		}
 		if ins&0xfc000000 == 0x94000000 {
 			name := calls[pc+uint64(i)+uint64(signExtend(ins&0x3ffffff, 26)*4)]
 			if mapAssign(name) {
