@@ -67,10 +67,11 @@ func (e *Extractor) compressedKeys(all []arrayOp, start int, code []byte, pc uin
 	}
 	read, add, capCheck := ops[c+6], ops[c+7], ops[c+8]
 	hi := add.dst
+	addsLength := add.base == lo && add.index == read.dst || add.index == lo && add.base == read.dst
 	if base.kind != arrayGlobal || ops[guard].kind != arrayCmp || ops[guard].base != idx ||
 		ops[guard].index != lenReg || ops[guard+1].kind != arrayHS || !indexGuard(all, ops[guard+1], e.runtimeCalls) ||
 		read.kind != arrayLoad || read.width != 1 || read.index != idx || read.base != base.dst || read.addr != 0 ||
-		add.kind != arrayAdd || add.scale != 1 || !(add.base == lo && add.index == read.dst || add.index == lo && add.base == read.dst) ||
+		add.kind != arrayAdd || add.scale != 1 || !addsLength ||
 		capCheck.kind != arrayCmpN || capCheck.base != hi || capCheck.addr < 2 || capCheck.addr > boundsCount {
 		return none, false
 	}

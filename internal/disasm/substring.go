@@ -50,7 +50,7 @@ func SubstringReferences(code []byte, pc uint64, arch string, calls map[uint64]s
 	// indirect store, even when the address was formed before the guard.
 	stackLimit := int64(1 << 30)
 	for _, op := range ops {
-		if op.stack == compressedAddress && !(op.pc == pc && arch == "amd64" && stackCheckX86(code)) {
+		if op.stack == compressedAddress && (op.pc != pc || arch != "amd64" || !stackCheckX86(code)) {
 			stackLimit = min(stackLimit, op.slot)
 		}
 		if op.kind == substringBranch || op.kind == substringJump {
