@@ -1,12 +1,8 @@
 package disasm
 
 // shortBranchARM matches CBZ, CBNZ, TBZ and TBNZ on the element.
-func shortBranchARM(code []byte, arch string, loaded uint8) bool {
-	if arch != "arm64" || loaded == 0 {
-		return false
-	}
-	ins := arrayLE.Uint32(code)
-	return ins&0x7c000000 == 0x34000000 && uint8(ins&31)+1 == loaded
+func shortBranchARM(ins uint32, loaded uint8) bool {
+	return loaded != 0 && ins&0x7c000000 == 0x34000000 && uint8(ins&31)+1 == loaded
 }
 
 // shortTestARM matches CMP and CMPW of the element with an immediate.

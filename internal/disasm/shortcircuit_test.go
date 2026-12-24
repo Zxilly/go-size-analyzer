@@ -51,6 +51,7 @@ func TestShortCircuitX86(t *testing.T) {
 		"flags of the index":       {def, boundsLEA + "0fb61401 85c0 750d " + next + load},
 		"element not loaded last":  {def, boundsLEA + "0fb61401 89da 85d2 750d " + next + load},
 		"compared with a register": {def, boundsLEA + "0fb61401 39da 750d " + next + load},
+		"element overwritten":      {def, boundsLEA + "0fb61401 49f7e0 85d2 750d " + next + load},
 		"unconditional":            {def, first + " eb0d " + next + load},
 		"branch into second":       {def, first + " 7500 " + next + load},
 		"loop back into second":    {def, first + out + next + load + "75f1"},
@@ -95,8 +96,7 @@ func TestShortCircuitARM(t *testing.T) {
 	valid[14] = 0x94000000 | (0x2000-14*4)/4
 	want := []PossibleStr{{Addr: 0x11e0, Size: 1534, Array: true}, {Addr: 0x17e0, Size: 1534, Array: true}}
 	require.Equal(t, want, boundsRefs(shortARM(valid), "arm64"))
-	// Both forms of MOVWU, a halfword extension and two unsigned loads.
-	for _, def := range []uint32{0xd3407c44, 0x2a0203e4, 0x53003c44, 0x39400044, 0x79400044} {
+	for _, def := range []uint32{0xd3407c44, 0x2a0203e4, 0x53003c44, 0x39400044, 0x79400044} { // unsigned register extensions and loads
 		narrow := slices.Clone(valid)
 		narrow[1] = def
 		require.Equal(t, want, boundsRefs(shortARM(narrow), "arm64"))
@@ -106,6 +106,9 @@ func TestShortCircuitARM(t *testing.T) {
 	flags[8] = 0x54000080 // BEQ done
 	flags[15]--
 	require.Equal(t, want, boundsRefs(shortARM(flags), "arm64"))
+	flags[8] = 0xb5000084 // CBNZ R4, done
+	require.Equal(t, want[:1], boundsRefs(shortARM(flags), "arm64"))
+	flags[8] = 0x54000080
 	flags[7] = 0x7100049f // CMPW $1, R4
 	require.Equal(t, want[:1], boundsRefs(shortARM(flags), "arm64"))
 	for name, change := range map[string]struct {

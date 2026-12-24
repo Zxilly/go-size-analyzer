@@ -61,7 +61,7 @@ func shortCircuitArrays(refs []PossibleStr, first PossibleStr, ops []arrayOp, i 
 				n++
 			}
 			if op.join || n == len(tables) || !op.branch || op.kind == arrayJump ||
-				!decided && !shortBranchARM(code[op.pc-pc:], arch, loaded) ||
+				!shortBranch(code[op.pc-pc:], arch, loaded, decided) ||
 				n == 1 && !unsignedIndex(ops, i, code, pc, arch) {
 				break
 			}
@@ -83,7 +83,7 @@ func shortCircuitArrays(refs []PossibleStr, first PossibleStr, ops []arrayOp, i 
 		if !op.nop {
 			decided = shortTest(code[op.pc-pc:], arch, loaded, element)
 		}
-		if in.dst != 0 && (in.dst == loaded || element) {
+		if loaded != 0 && (in.dst == loaded || in.pair == loaded) || in.dst != 0 && element {
 			loaded = 0
 			if element && in.pair == 0 {
 				loaded = in.dst
@@ -149,6 +149,19 @@ func unsignedIndex(ops []arrayOp, i int, code []byte, pc uint64, arch string) bo
 		}
 	}
 	return false
+}
+
+// shortBranch reports whether a conditional branch depends on the element only:
+// through the flags, or on arm64 by testing its register.
+func shortBranch(code []byte, arch string, loaded uint8, decided bool) bool {
+	if arch == "amd64" {
+		return decided
+	}
+	ins := arrayLE.Uint32(code)
+	if ins&0xff000010 == 0x54000000 { // B.cond
+		return decided
+	}
+	return shortBranchARM(ins, loaded)
 }
 
 // shortTest reports whether an instruction sets the flags from the element
