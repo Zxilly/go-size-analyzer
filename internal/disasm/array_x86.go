@@ -155,6 +155,7 @@ func arrayDecodeX86(ops []arrayOp, code []byte, pc uint64) []arrayOp {
 			}
 		case x86asm.NOP:
 			op.kind = arrayPass
+			op.nop = true
 		case x86asm.XOR:
 			if op.dst != 0 && op.dst == reg {
 				op.kind = arrayZero

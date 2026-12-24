@@ -3,6 +3,7 @@
 package disasm_test
 
 import (
+	"debug/elf"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Zxilly/go-size-analyzer/internal/disasm"
+	"github.com/Zxilly/go-size-analyzer/internal/wrapper"
 )
 
 const compressedProgram = `package main
@@ -31,7 +33,21 @@ var (
 	counts  = "\x01\x02\x01"
 	byRune  = map[rune][]rune{}
 	byName  = map[string][]byte{}
+	keys    = [301]rune{1, 2, 3}
+	payload = [514]rune{1, 2, 3}
+	lengths = "LENGTHS"
 )
+
+//go:noinline
+func decode() {
+	at := 0
+	for i := 0; i < 257; i++ {
+		to := at + int(lengths[i])
+		entry := payload[at:to]
+		byRune[keys[i]] = entry
+		at = to
+	}
+}
 
 //go:noinline
 func spilled() {
@@ -79,6 +95,7 @@ func bounded(lo, hi int) []rune {
 func main() {
 	n := len(os.Args)
 	spilled()
+	decode()
 	println(len(packed(uint16(n), uint16(n+1))))
 	bytes("name")
 	a, b := two(n, n+1)
@@ -88,6 +105,7 @@ func main() {
 
 func TestCompilerCompressedTables(t *testing.T) {
 	want := map[string]map[string]uint64{
+		"main.decode":  {"main.payload": 2056},
 		"main.packed":  {"main.records": 2154},
 		"main.spilled": {"main.folding": 6600}, "main.bytes": {"main.letters": 6214}, "main.wide": {"main.pairs": 4800},
 		"main.two":      {"main.folding": 6600, "main.small": 160},
@@ -95,7 +113,8 @@ func TestCompilerCompressedTables(t *testing.T) {
 	}
 	dir := t.TempDir()
 	source := filepath.Join(dir, "main.go")
-	require.NoError(t, os.WriteFile(source, []byte(compressedProgram), 0o600))
+	program := strings.Replace(compressedProgram, "LENGTHS", strings.Repeat("\\x02", 257), 1)
+	require.NoError(t, os.WriteFile(source, []byte(program), 0o600))
 	for _, target := range []struct{ goos, mode string }{{"linux", "exe"}, {"linux", "pie"}, {"windows", "pie"}, {"darwin", "pie"}} {
 		for _, arch := range []string{"amd64", "arm64"} {
 			t.Run(target.goos+"-"+target.mode+"-"+arch, func(t *testing.T) {
@@ -112,7 +131,7 @@ func TestCompilerCompressedTables(t *testing.T) {
 				calls := make(map[uint64]string)
 				names := make(map[uint64]string)
 				for _, s := range syms {
-					if name, ok := strings.CutPrefix(s.name, "runtime."); ok && (strings.HasPrefix(name, "panicSlice") || strings.HasPrefix(name, "panicBounds")) {
+					if name, ok := strings.CutPrefix(s.name, "runtime."); ok {
 						calls[s.addr] = name
 					}
 					if strings.HasPrefix(s.name, "main.") {
@@ -139,9 +158,41 @@ func TestCompilerCompressedTables(t *testing.T) {
 						}
 					}
 					require.Equal(t, expected, found, s.name)
+					if s.name == "main.decode" && target.goos == "linux" {
+						checkKeyPrefix(t, path, s.addr, syms[next].addr, names, calls)
+					}
 				}
 				require.Equal(t, len(want), seen)
 			})
 		}
 	}
+}
+
+func checkKeyPrefix(t *testing.T, path string, start, end uint64, names, calls map[uint64]string) {
+	t.Helper()
+	f, err := elf.Open(path)
+	require.NoError(t, err)
+	defer f.Close()
+	stat, err := os.Stat(path)
+	require.NoError(t, err)
+	raw := wrapper.NewWrapper(f)
+	sections := raw.LoadSections()
+	sections.BuildCache()
+	e, err := disasm.NewExtractor(raw, uint64(stat.Size()), sections.IsData, nil)
+	require.NoError(t, err)
+	e.SetRuntimeCalls(calls, func(raw, _ uint64) uint64 { return raw })
+	e.SetSliceChecks(nil, sections.IsData)
+	sizes := func() []uint64 {
+		var found []uint64
+		for _, ref := range e.Extract(start, end) {
+			if ref.Array && names[ref.Addr] == "main.keys" {
+				found = append(found, ref.Size)
+			}
+		}
+		return found
+	}
+	e.SetStringDataCheck(func(_, _ uint64) bool { return false })
+	require.Empty(t, sizes())
+	e.SetStringDataCheck(sections.IsData)
+	require.Equal(t, []uint64{257 * 4}, sizes())
 }

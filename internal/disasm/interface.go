@@ -55,6 +55,7 @@ type Extractor struct {
 	pointerTable   pointerTableFunc
 	sliceHeader    func(header uint64) bool
 	sliceBacking   func(addr, size uint64) bool
+	stringData     func(addr, size uint64) bool
 	runtimeCalls   map[uint64]string
 	resolvePointer func(raw, slot uint64) uint64
 }
@@ -147,14 +148,15 @@ func (e *Extractor) Extract(start, end uint64) []PossibleStr {
 	}
 	refs = append(refs, CopyReferences(code, start, e.goarch)...)
 	refs = append(refs, DescriptorReferences(code, start, e.goarch, e.runtimeCalls)...)
-	for _, ref := range SubstringReferences(code, start, e.goarch, e.runtimeCalls) {
+	sliced := SubstringReferences(code, start, e.goarch, e.runtimeCalls)
+	for _, ref := range sliced {
 		if !ref.Array {
 			ref.Check = CheckStringData
 		}
 		refs = append(refs, ref)
 	}
 	refs = append(refs, scanDomainTables(code, start, e.goarch, e.pointerTable)...)
-	arrays := ArrayReferences(code, start, e.goarch, e.runtimeCalls)
+	arrays := arrayReferences(code, start, e.goarch, e.runtimeCalls, e, sliced)
 	for _, a := range arrays {
 		if a.Header {
 			var ok bool

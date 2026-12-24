@@ -16,6 +16,10 @@ var arrayBuffers sync.Pool
 // slice variable; its Size is the element stride, pending header validation.
 // Other results name a statically addressed array and give a byte count.
 func ArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]string) []PossibleStr {
+	return arrayReferences(code, pc, arch, calls, nil, nil)
+}
+
+func arrayReferences(code []byte, pc uint64, arch string, calls map[uint64]string, e *Extractor, sliced []PossibleStr) []PossibleStr {
 	if len(calls) == 0 || len(code) < 20 || len(code) > 128<<10 || pc+uint64(len(code)) < pc {
 		return nil
 	}
@@ -48,6 +52,11 @@ func ArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]strin
 		switch op.kind {
 		case arrayZero:
 			if i+1 < len(ops) && ops[i+1].kind == arrayJump {
+				if e != nil && len(sliced) != 0 && i > 0 && ops[i-1].kind == arrayZero {
+					if key, ok := e.compressedKeys(ops, i-1, code, pc, sliced); ok {
+						refs = appendBounds(refs, key)
+					}
+				}
 				refs = mapArrays(ops, i, calls, arch, refs)
 				if ref, ok := packedMap(ops, i, code, pc, arch, calls); ok {
 					refs = append(refs, ref)
@@ -95,6 +104,7 @@ type arrayOp struct {
 	pc, addr                                   uint64
 	kind, dst, base, index, scale, width, pair uint8
 	branch, join                               bool // addr is a branch target; pc is one
+	nop                                        bool
 }
 
 const (
