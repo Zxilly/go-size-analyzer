@@ -31,7 +31,7 @@ func safeGetEntryVal[T any](entry *dwarf.Entry, attr dwarf.Attr, name string, qu
 // Go emits a single DW_OP_addr for global variables. Delve's general
 // expression interpreter decodes that operand as little-endian, regardless
 // of DwarfRegisters.ByteOrder, so read this common case directly.
-func staticVariableAddress(insts []byte, ptrSize int, order binary.ByteOrder) (uint64, error) {
+func staticVariableAddress(insts []byte, ptrSize int, order binary.ByteOrder) (address uint64, err error) {
 	if len(insts) == 1+ptrSize && insts[0] == byte(op.DW_OP_addr) {
 		switch ptrSize {
 		case 4:
@@ -43,6 +43,12 @@ func staticVariableAddress(insts []byte, ptrSize int, order binary.ByteOrder) (u
 	if order != binary.LittleEndian {
 		return 0, errors.New("unsupported big-endian DWARF location expression")
 	}
+	// Delve can panic on malformed expressions such as division by zero.
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("invalid DWARF location expression: %v", r)
+		}
+	}()
 	addr, _, err := op.ExecuteStackProgram(op.DwarfRegisters{ByteOrder: order}, insts, ptrSize, nil)
 	return uint64(addr), err
 }
