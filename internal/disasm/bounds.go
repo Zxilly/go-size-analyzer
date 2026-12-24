@@ -39,6 +39,7 @@ type boundsValue struct {
 	addr, stride uint64
 	mixed        bool
 	negative     uint8 // magnitude of a negated index, usable only by SUB
+	offset       uint8 // constant position inside the indexed element
 }
 
 func (v boundsValue) tracked() bool { return v != boundsValue{} }
@@ -204,14 +205,14 @@ func (t *boundsTrace) step(in boundsInst) bool {
 	case boundsOffset:
 		v = a
 		if a.stride != 0 && in.imm != 0 {
-			v.mixed = true
+			v = a.interior(in.imm)
 		} else if a.addr != 0 && !a.mixed {
 			v.addr += in.imm
 		}
 	case boundsAdd:
 		v = boundsSum(a, b, in.scale)
 		if v.tracked() && in.imm != 0 {
-			v.mixed = true
+			v = v.interior(in.imm)
 		}
 	case boundsShift:
 		v = a
@@ -258,7 +259,7 @@ func boundsSum(a, b boundsValue, scale uint8) boundsValue {
 	if !a.tracked() && !b.tracked() {
 		return boundsValue{}
 	}
-	if a.mixed || b.mixed || b.addr != 0 || !a.tracked() || !b.tracked() {
+	if a.mixed || b.mixed || a.offset != 0 || b.addr != 0 || !a.tracked() || !b.tracked() {
 		return boundsValue{addr: max(a.addr, b.addr), mixed: true}
 	}
 	return boundsValue{addr: a.addr, stride: a.stride + b.stride*uint64(scale)}
@@ -276,6 +277,7 @@ func (t *boundsTrace) access(in boundsInst) bool {
 	if in.opaque && v.tracked() {
 		v.mixed = true
 	}
+	v, in = v.direct(in)
 	switch {
 	case !v.tracked(), !v.mixed && v.addr != 0 && v.stride == 0:
 		return true // unrelated memory or a static scalar
