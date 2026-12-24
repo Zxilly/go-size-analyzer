@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/alecthomas/kong"
 	"github.com/stretchr/testify/require"
 )
 
@@ -70,6 +71,51 @@ func TestOutputFailuresPreserveFiles(t *testing.T) {
 			require.Empty(t, temps)
 		})
 	}
+}
+
+func TestOutputPathParsing(t *testing.T) {
+	for _, tc := range []struct{ path, format string }{
+		{",", "text"}, {"a,b.json", "json"}, {"", ""},
+	} {
+		t.Run("path="+tc.path, func(t *testing.T) {
+			saved := Options
+			t.Cleanup(func() { Options = saved })
+			t.Chdir(t.TempDir())
+			require.NoError(t, os.WriteFile("input", nil, 0o600))
+			parser, err := kong.New(&Options, kong.Vars{"version": "test"})
+			require.NoError(t, err)
+			_, err = parser.Parse([]string{"-o", tc.path, "input"})
+			require.NoError(t, err)
+			require.Equal(t, []string{tc.path}, Options.Output)
+			specs, err := parseOutputs()
+			if tc.path == "" {
+				require.ErrorContains(t, err, "empty path")
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, specs, 1)
+			require.Equal(t, tc.format, specs[0].format)
+			require.NoError(t, prepareOutputs(specs))
+			defer closeAll(specs)
+			require.NotNil(t, specs[0].writer)
+			_, err = specs[0].writer.Write([]byte("report"))
+			require.NoError(t, err)
+			require.NoError(t, commitOutputs(specs))
+			data, err := os.ReadFile(tc.path)
+			require.NoError(t, err)
+			require.Equal(t, "report", string(data))
+		})
+	}
+}
+
+func TestOpenOutputsRejectsMissingWriter(t *testing.T) {
+	dir := t.TempDir()
+	specs := []outputSpec{{path: filepath.Join(dir, "report")}, {}}
+	defer closeAll(specs)
+	require.ErrorContains(t, openOutputs(specs), "writer")
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Empty(t, entries)
 }
 
 func TestBareDashUsesStdout(t *testing.T) {

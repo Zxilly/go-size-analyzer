@@ -98,6 +98,10 @@ func openOutputs(specs []outputSpec) error {
 	for i := range specs {
 		s := &specs[i]
 		if s.path == "" {
+			if s.writer == nil {
+				closeAll(specs)
+				return fmt.Errorf("output %d has no path or writer", i+1)
+			}
 			continue
 		}
 		f, err := os.CreateTemp(filepath.Dir(s.path), ".gsa-*")

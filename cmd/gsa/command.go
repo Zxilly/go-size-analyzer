@@ -47,7 +47,7 @@ var Options struct {
 	Jobs           int    `help:"Maximum simultaneous analyses with --batch-dir (default 2)."`
 	BatchMemoryMiB int64  `name:"batch-memory-mib" help:"Soft admission budget in MiB for concurrent inputs (default Go memory limit)."`
 
-	Output []string `short:"o" help:"Write to file. Either a single path (format inferred from extension or from -f; -f conflicting with extension is an error), or one or more FORMAT=PATH pairs to emit multiple formats from a single run, e.g. -o json=a.json -o svg=a.svg. Use '-' as PATH for stdout (at most once)."`
+	Output []string `short:"o" sep:"none" help:"Write to file. Either a single path (format inferred from extension or from -f; -f conflicting with extension is an error), or one or more FORMAT=PATH pairs to emit multiple formats from a single run, e.g. -o json=a.json -o svg=a.svg. Use '-' as PATH for stdout (at most once)."`
 
 	Version kong.VersionFlag `help:"Show version"`
 

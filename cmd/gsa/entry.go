@@ -50,6 +50,9 @@ func inferFormatFromPath(path string) string {
 // resolveSingleOutput chooses the format for a single bare -o path: explicit
 // -f wins; otherwise infer from extension; otherwise text.
 func resolveSingleOutput(path string) (outputSpec, error) {
+	if path == "" {
+		return outputSpec{}, errors.New("empty path in -o")
+	}
 	var format string
 	if Options.Format != nil {
 		format = *Options.Format
