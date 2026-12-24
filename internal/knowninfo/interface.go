@@ -31,9 +31,19 @@ func (k *KnownInfo) recordInterfaceSlot(addr uint64, pkg *entity.Package) {
 	if len(owners) == 0 && len(k.interfaceSlots) >= maxInterfaceSlots {
 		return
 	}
-	if len(owners) < 64 && !slices.Contains(owners, pkg) {
-		k.interfaceSlots[addr] = append(owners, pkg)
+	// Workers can report the same shared value in any order. Once the
+	// per-slot limit is reached, keep the first 64 distinct package names
+	// in lexical order so a scheduling change cannot shift package sizes.
+	i, found := slices.BinarySearchFunc(owners, pkg.Name, func(p *entity.Package, name string) int {
+		return cmp.Compare(p.Name, name)
+	})
+	if found || i >= 64 {
+		return
 	}
+	if len(owners) == 64 {
+		owners = owners[:63]
+	}
+	k.interfaceSlots[addr] = slices.Insert(owners, i, pkg)
 }
 
 // RecordInterfaceLoad joins a verified instruction read/copy to the data
