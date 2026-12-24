@@ -78,6 +78,14 @@ func boundsArray(ops []arrayOp, i int, code []byte, pc uint64, arch string) (Pos
 		t.regs[source].stride = 1
 	}
 	t.regs[ops[i].base].stride = 1
+	if arch == "arm64" && i > 0 && !ops[i].join && ops[i].kind == arrayCmpN {
+		// Go 1.25 can check a copy, then use the original register to
+		// read another field. Track both until their respective writes.
+		prev := boundsDecodeARM(arrayLE.Uint32(code[ops[i].pc-pc-4:]), ops[i].pc-4)
+		if prev.kind == boundsMove && prev.dst == ops[i].base && prev.src != 0 {
+			t.regs[prev.src].stride = 1
+		}
+	}
 	at := ops[i+2].pc
 	for next, n := i+2, 0; n < boundsWindow; n++ {
 		for next < len(ops) && ops[next].pc < at {
@@ -100,8 +108,8 @@ func boundsArray(ops []arrayOp, i int, code []byte, pc uint64, arch string) (Pos
 		if arch == "arm64" && n == 0 && i > 0 && !ops[i].join && ops[i].kind == arrayCmpN {
 			inst = boundsScaledIndexARM(code, pc, ops[i], at, inst)
 		}
-		if arch == "arm64" && n == 0 && t.word && arrayLE.Uint32(code[at-pc:])&0xfffffc00 == 0xd37f3c00 {
-			inst.kind, inst.scale = boundsShift, 2 // UBFIZ $1, Rn, $16
+		if arch == "arm64" && inst.kind == boundsOther && t.regs[inst.src] == (boundsValue{stride: 1}) {
+			inst = boundedShiftARM(arrayLE.Uint32(code[at-pc:]), inst, count)
 		}
 		if inst.kind == boundsReject || !t.step(inst) {
 			return PossibleStr{}, false

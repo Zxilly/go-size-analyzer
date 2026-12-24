@@ -39,6 +39,22 @@ func TestIndirectArrayX86(t *testing.T) {
 	}
 }
 
+func TestIndirectCheckedCopyARM(t *testing.T) {
+	// MOVD R9,R0; CMP $263,R0. The high field uses R0, the low field
+	// uses R9 after UBFIZ $2,R9,$16,R9.
+	head := []uint32{0xaa0903e0, 0xf1041c1f}
+	body := []uint32{0xb000000a, 0x9100014a, 0x8b00094b, 0x7940056b, 0xd37e3d29, 0x78696949}
+	want := []PossibleStr{{Addr: 0x1000, Size: 1052, Array: true}}
+	require.Equal(t, want, boundsRefs(boundsARM(head, body, 0), "arm64"))
+	for _, op := range []uint32{0xd37e1d29, 0xd37e3d49} { // eight bits, or a different source
+		bad := append([]uint32(nil), body...)
+		bad[4] = op
+		require.Empty(t, boundsRefs(boundsARM(head, bad, 0), "arm64"))
+	}
+	bad := append([]uint32{0xd2800009}, body...) // overwrite R9
+	require.Empty(t, boundsRefs(boundsARM(head, bad, 0), "arm64"))
+}
+
 func TestIndirectArrayARM(t *testing.T) {
 	head := []uint32{0xb0000001, 0x91008021, 0xf100a01f} // R1 = 0x1020; CMP $40,R0
 	const (

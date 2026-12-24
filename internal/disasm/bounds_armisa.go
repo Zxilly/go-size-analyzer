@@ -1,5 +1,15 @@
 package disasm
 
+// UBFIZ is a left shift only if every possible checked index fits in
+// the extracted field. Never apply this to an already scaled index.
+func boundedShiftARM(ins uint32, in boundsInst, count uint64) boundsInst {
+	rotate, width := ins>>16&63, (ins>>10&63)+1
+	if ins&0xffc00000 == 0xd3400000 && rotate >= 58 && width < rotate && count <= uint64(1)<<width {
+		in.kind, in.scale = boundsShift, 1<<(64-rotate)
+	}
+	return in
+}
+
 // The compiler may repeat a zero extension after the guard, folding a
 // shift into the second copy. Require identical source and bit width.
 func boundsScaledIndexARM(code []byte, pc uint64, cmp arrayOp, at uint64, in boundsInst) boundsInst {
