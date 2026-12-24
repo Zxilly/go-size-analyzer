@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestLargeELFText(t *testing.T) {
@@ -22,13 +23,13 @@ func TestLargeELFText(t *testing.T) {
 	}
 	w := ElfWrapper{file: &elf.File{Sections: []*elf.Section{section}}}
 	address, got, err := w.Text(section.Offset + size)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Equal(t, section.Addr, address)
 	assert.Equal(t, data, got)
 
 	section.ReaderAt = bytes.NewReader(data[:size-1])
 	_, _, err = w.Text(section.Offset + size)
-	assert.ErrorIs(t, err, io.EOF)
+	require.ErrorIs(t, err, io.EOF)
 }
 
 func TestGoArchReturnsExpectedArchitectures(t *testing.T) {
