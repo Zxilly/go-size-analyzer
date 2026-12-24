@@ -2,7 +2,7 @@ import type { Result, Section } from "../schema/schema.ts";
 import { expect, it } from "vitest";
 import { parseResult } from "../schema/schema.ts";
 import { createEntry } from "./entry.ts";
-import { buildHierarchy } from "./hierarchy.ts";
+import { buildViewportHierarchy } from "./viewport.ts";
 
 function section(name: string, fileSize: number, knownSize: number, debug = false): Section {
   return {
@@ -99,7 +99,7 @@ it("does not reserve file-only metadata twice outside sections", () => {
       section(".text", 200, 200),
     ],
   };
-  const root = buildHierarchy(createEntry(report));
+  const { root } = buildViewportHierarchy(createEntry(report), 1440, 900);
   expect(root.children?.find(c => c.data.getType() === "unknown")?.value).toBe(25);
   expect(root.children?.find(c => c.data.getURLSafeName() === "main-packages")?.value).toBe(225);
   expect(root.children?.reduce((size, c) => size + (c.value ?? 0), 0)).toBe(250);

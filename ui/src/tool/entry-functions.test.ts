@@ -1,9 +1,8 @@
 import type { FileFunction } from "../schema/schema.ts";
 import { describe, expect, it } from "vitest";
 import { parseResult } from "../schema/schema.ts";
-import { getTestResult } from "../test/testhelper.ts";
+import { buildHierarchy, getTestResult } from "../test/testhelper.ts";
 import { FileImpl, FunctionImpl, functionPclnBytes } from "./entry.ts";
-import { buildHierarchy } from "./hierarchy.ts";
 
 const fn: FileFunction = {
   name: "Read",

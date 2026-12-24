@@ -1,6 +1,6 @@
-import type { HierarchyNode, HierarchyRectangularNode } from "d3-hierarchy";
+import type { HierarchyRectangularNode } from "d3-hierarchy";
 import type { Entry } from "./entry.ts";
-import { hierarchy, treemap, treemapSquarify } from "d3-hierarchy";
+import { hierarchy, treemapSquarify } from "d3-hierarchy";
 import { PADDING, TOP_PADDING } from "./const.ts";
 
 // Tiny rectangles remain part of their parent's area. Zooming recalculates
@@ -9,7 +9,33 @@ export const MIN_TILE_AREA = 256;
 const MIN_TILE_SIDE = 4;
 const MIN_EXPAND_AREA = 1024;
 
-type ViewNode = HierarchyRectangularNode<Entry> & { value: number; depth: number; height: number };
+type ViewportNode = HierarchyRectangularNode<Entry> & { value: number };
+
+interface Rect {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+interface LayoutTile extends Rect {
+  value: number;
+  children?: Entry[];
+}
+
+function padRect(rect: Rect, top: number, side: number): Rect {
+  let x0 = rect.x0 + side;
+  let y0 = rect.y0 + top;
+  let x1 = rect.x1 - side;
+  let y1 = rect.y1 - side;
+  if (x1 < x0) {
+    x0 = x1 = (x0 + x1) / 2;
+  }
+  if (y1 < y0) {
+    y0 = y1 = (y0 + y1) / 2;
+  }
+  return { x0, y0, x1, y1 };
+}
 
 function isFixed(parent: Entry, child: Entry) {
   return parent.getType() === "result" && (child.getType() === "unknown"
@@ -128,86 +154,90 @@ export function buildViewportHierarchy(entry: Entry, width: number, height: numb
   }
   const expandedFile = path.find(item => item.getType() === "file");
   const omitted = new Map<number, number>();
-  let createdNodes = 0;
+  const tiles = new Map<Entry, LayoutTile>();
+  const halfPad = PADDING / 2;
+  let rect: Rect = {
+    x0: 0,
+    y0: 0,
+    x1: Math.max(0, width),
+    y1: Math.max(0, height),
+  };
+  const ancestorPadTop = Math.min(TOP_PADDING, rect.y1 / (path.length * 3));
 
-  function makeNode(data: Entry, value: number, parent: ViewNode | null): ViewNode {
-    // Only immediate children enter D3. Subtrees are opened after their
-    // rectangle is known, so offscreen detail never becomes a hierarchy.
-    const node = hierarchy(data, () => null) as ViewNode;
-    node.value = value;
-    node.parent = parent;
-    node.depth = parent
-      ? parent.depth + 1
-      : 0;
-    createdNodes++;
-    return node;
+  for (let i = 0; i < path.length - 1; i++) {
+    // Each ancestor has one forced child and receives the padded bounds even
+    // when there are no bytes to partition.
+    tiles.set(path[i], {
+      value: selectedBudget,
+      ...rect,
+      children: [path[i + 1]],
+    });
+    rect = padRect(padRect(rect, ancestorPadTop - halfPad, -halfPad), halfPad, halfPad);
   }
 
-  function expand(node: ViewNode) {
-    if (node.data.getType() === "file" && node.data !== expandedFile) {
+  function layoutSubtree(nodeEntry: Entry, value: number, bounds: Rect, expandChildren: boolean) {
+    const tile: LayoutTile = { value, ...bounds };
+    tiles.set(nodeEntry, tile);
+    if (!expandChildren || (nodeEntry.getType() === "file" && nodeEntry !== expandedFile)) {
       return;
     }
-    const children = node.data.getChildren();
+    const children = nodeEntry.getChildren();
     if (children.length === 0) {
       return;
     }
-    const budgets = childBudgets(node.data, children, node.value);
-    node.children = children.map((child, index) => makeNode(child, budgets[index], node))
+    const budgets = childBudgets(nodeEntry, children, value);
+    const candidates = children
+      .map((child, index) => ({
+        data: child,
+        value: budgets[index],
+        x0: 0,
+        y0: 0,
+        x1: 0,
+        y1: 0,
+      }))
       .sort((a, b) => a.data.getSize() - b.data.getSize());
+    const inner = padRect(bounds, TOP_PADDING - halfPad, -halfPad);
+    treemapSquarify(
+      { value, children: candidates } as unknown as HierarchyRectangularNode<Entry>,
+      inner.x0,
+      inner.y0,
+      inner.x1,
+      inner.y1,
+    );
+    const visible = candidates.filter(child => (child.x1 - child.x0 - PADDING) >= MIN_TILE_SIDE
+      && (child.y1 - child.y0 - PADDING) >= MIN_TILE_SIDE
+      && (child.x1 - child.x0 - PADDING) * (child.y1 - child.y0 - PADDING) >= MIN_TILE_AREA);
+    if (visible.length !== candidates.length) {
+      omitted.set(nodeEntry.getID(), candidates.length - visible.length);
+    }
+    if (visible.length === 0) {
+      return;
+    }
+    tile.children = visible.map(child => child.data);
+    for (const child of visible) {
+      const w = child.x1 - child.x0 - PADDING;
+      const h = child.y1 - child.y0 - PADDING;
+      layoutSubtree(
+        child.data,
+        child.value,
+        padRect(child, halfPad, halfPad),
+        w >= 12 && h >= TOP_PADDING + 12 && w * h >= MIN_EXPAND_AREA,
+      );
+    }
   }
 
-  const root = makeNode(entry, selectedBudget, null);
-  let cursor = root;
-  for (const item of path.slice(1)) {
-    const child = makeNode(item, selectedBudget, cursor);
-    cursor.children = [child];
-    cursor = child;
-  }
-  expand(cursor);
+  layoutSubtree(path[path.length - 1], selectedBudget, rect, true);
 
-  const layout = treemap<Entry>()
-    .size([
-      Math.max(0, width),
-      Math.max(0, height),
-    ])
-    .paddingInner(PADDING)
-    .paddingTop(node => node.depth < path.length - 1
-      ? Math.min(TOP_PADDING, Math.max(0, height) / (path.length * 3))
-      : TOP_PADDING)
-    .round(true)
-    .tile((node, x0, y0, x1, y1) => {
-      // Each ancestor has just one forced child. D3 supplies the padded
-      // bounds even when there are no bytes to partition.
-      if (node.depth < path.length - 1) {
-        Object.assign(node.children![0], { x0, y0, x1, y1 });
-        return;
-      }
-      treemapSquarify(node, x0, y0, x1, y1);
-      const children = node.children ?? [];
-      const visible = children.filter(child => (child.x1 - child.x0 - PADDING) >= MIN_TILE_SIDE
-        && (child.y1 - child.y0 - PADDING) >= MIN_TILE_SIDE
-        && (child.x1 - child.x0 - PADDING) * (child.y1 - child.y0 - PADDING) >= MIN_TILE_AREA);
-      if (visible.length !== children.length) {
-        omitted.set(node.data.getID(), children.length - visible.length);
-      }
-      node.children = visible.length ? visible : undefined;
-      for (const child of visible) {
-        const w = child.x1 - child.x0 - PADDING;
-        const h = child.y1 - child.y0 - PADDING;
-        if (w >= 12 && h >= TOP_PADDING + 12 && w * h >= MIN_EXPAND_AREA) {
-          expand(child as ViewNode);
-        }
-      }
-    });
-  // D3 visits children after each tile callback, including the new shallow
-  // children attached above. Values are never recomputed from visible leaves.
-  layout(root);
-  const byID = new Map<number, HierarchyNode<Entry>>();
-  root.eachAfter((node) => {
-    (node as ViewNode).height = node.children
-      ? 1 + node.children.reduce((height, child) => Math.max(height, child.height), 0)
-      : 0;
+  const byID = new Map<number, ViewportNode>();
+  const root = hierarchy(entry, item => tiles.get(item)?.children) as ViewportNode;
+  root.eachBefore((node) => {
+    const tile = tiles.get(node.data)!;
+    node.value = tile.value;
+    node.x0 = Math.round(tile.x0);
+    node.y0 = Math.round(tile.y0);
+    node.x1 = Math.round(tile.x1);
+    node.y1 = Math.round(tile.y1);
     byID.set(node.data.getID(), node);
   });
-  return { root, byID, omitted, createdNodes };
+  return { root, byID, omitted };
 }

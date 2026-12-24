@@ -1,10 +1,9 @@
 import type { Entry, EntryChildren } from "./entry.ts";
 import { treemap } from "d3-hierarchy";
 import { expect, it, vi } from "vitest";
-import { getTestResult } from "../test/testhelper.ts";
+import { buildHierarchy, getTestResult } from "../test/testhelper.ts";
 import { PADDING, TOP_PADDING } from "./const.ts";
 import { BaseImpl, ContainerImpl, createEntry, FileImpl, MetadataImpl, PackageImpl, SectionImpl } from "./entry.ts";
-import { buildHierarchy } from "./hierarchy.ts";
 import { buildViewportHierarchy, hashFromPath, pathFromHash } from "./viewport.ts";
 
 it("keeps full partition coordinates and raw budgets when small tiles are omitted", () => {

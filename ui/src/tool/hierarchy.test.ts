@@ -2,7 +2,7 @@ import type { Package } from "../schema/schema.ts";
 import { expect, it } from "vitest";
 import { getTestResult } from "../test/testhelper.ts";
 import { createEntry, PackageImpl } from "./entry.ts";
-import { buildHierarchy } from "./hierarchy.ts";
+import { buildViewportHierarchy } from "./viewport.ts";
 
 it("keeps overlapping symbol areas within the package's byte budget", () => {
   const pkg: Package = {
@@ -26,7 +26,7 @@ it("keeps overlapping symbol areas within the package's byte budget", () => {
       },
     ],
   };
-  const root = buildHierarchy(new PackageImpl(pkg));
+  const { root } = buildViewportHierarchy(new PackageImpl(pkg), 1440, 900);
   expect(root.value).toBe(100);
   expect(root.children?.map(n => n.value)).toEqual([50, 50]);
   // Tooltips retain the original symbol sizes, including shared bytes.
@@ -64,7 +64,7 @@ it("propagates a reduced budget through nested packages", () => {
       },
     ],
   };
-  const root = buildHierarchy(new PackageImpl(parent));
+  const { root } = buildViewportHierarchy(new PackageImpl(parent), 1440, 900);
   root.each((node) => {
     if (node.children) {
       expect(node.children.reduce((sum, c) => sum + (c.value ?? 0), 0)).toBeCloseTo(node.value ?? 0);
@@ -75,7 +75,7 @@ it("propagates a reduced budget through nested packages", () => {
 
 it("reserves the exact area of debug sections and file headers", () => {
   const source = getTestResult();
-  const root = buildHierarchy(createEntry({
+  const { root } = buildViewportHierarchy(createEntry({
     ...source,
     size: 250,
     packages: {
@@ -104,7 +104,7 @@ it("reserves the exact area of debug sections and file headers", () => {
         known_size: 100,
       },
     ],
-  }));
+  }), 1440, 900);
   expect(root.children?.find(n => n.data.getURLSafeName() === "debug-sections")?.value).toBe(100);
   expect(root.children?.find(n => n.data.getURLSafeName() === "main-packages")?.value).toBe(100);
   expect(root.children?.find(n => n.data.getType() === "unknown")?.value).toBe(50);
