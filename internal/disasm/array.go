@@ -22,13 +22,6 @@ func scanArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]s
 		return nil
 	}
 	var refs []PossibleStr
-	// A fragment can start with an AND after a range check in another
-	// fragment. Only the function entry supplies unrestricted arguments.
-	if whole {
-		if ref, ok := maskedArray(code, pc, arch); ok {
-			refs = append(refs, ref)
-		}
-	}
 	if len(calls) == 0 || len(code) < 20 {
 		return refs
 	}
@@ -98,8 +91,6 @@ func scanArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]s
 			}
 			if ok {
 				refs = appendBounds(refs, ref)
-			} else if whole {
-				refs = parallelArrays(refs, ops, i, code, pc, arch)
 			}
 		default:
 			continue

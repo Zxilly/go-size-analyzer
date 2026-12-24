@@ -38,10 +38,7 @@ var (
 	long   = [10]uint32{1}
 	brief  = [5]uint32{1}
 	wide   = [9][3]uint64{{1}}
-	ranges = [513]struct{ low, high uint32 }{1: {12,16}, 400: {21,25}}
-	keys   = [235]uint16{2: 17}
-	values = [235]uint32{3: 21}
-	longer = [422]byte{0: 13, 330: 32}
+	ranges  = [513]struct{ low, high uint32 }{1: {12,16}, 400: {21,25}}
 	triples = [901]triple{1: {10,22,39}}
 	entries = [1330]entry{1: {1,2,3}}
 )
@@ -57,9 +54,6 @@ func lookup(k *uint16) int {
 
 //go:noinline
 func readTriple(i uint16) triple { return triples[i] }
-
-//go:noinline
-func linked(i int) uint32 { return values[i]+uint32(keys[i])+uint32(longer[i]) }
 
 //go:noinline
 func search(x uint32) bool {
@@ -117,7 +111,6 @@ func main() {
 	var p pair
 	readPairs(&p, i)
 	println(search(uint32(i)))
-	println(linked(i))
 	println(readTriple(uint16(i)).a)
 	k := uint16(i)
 	println(lookup(&k))
@@ -222,7 +215,7 @@ func TestCompilerFixedArrays(t *testing.T) {
 				seen := 0
 				for i, s := range syms {
 					expected, positive := want[s.name]
-					if !positive && !slices.Contains(reject, s.name) && s.name != "main.linked" {
+					if !positive && !slices.Contains(reject, s.name) {
 						continue
 					}
 					seen++
@@ -245,17 +238,6 @@ func TestCompilerFixedArrays(t *testing.T) {
 						require.ElementsMatch(t, expected, refs)
 						continue
 					}
-					if s.name == "main.linked" {
-						for j := range refs {
-							refs[j].PC = 0
-						}
-						require.ElementsMatch(t, []disasm.PossibleStr{
-							{Addr: addrs["main.keys"], Size: 470, Array: true},
-							{Addr: addrs["main.values"], Size: 940, Array: true},
-							{Addr: addrs["main.longer"], Size: 235, Array: true},
-						}, refs)
-						continue
-					}
 					if !positive {
 						require.Empty(t, refs, s.name)
 						continue
@@ -264,7 +246,7 @@ func TestCompilerFixedArrays(t *testing.T) {
 					refs[0].PC = 0 // provenance
 					require.Equal(t, disasm.PossibleStr{Addr: addrs[expected.table], Size: expected.size, Array: true}, refs[0], s.name)
 				}
-				require.Equal(t, len(want)+len(reject)+1, seen)
+				require.Equal(t, len(want)+len(reject), seen)
 			})
 		}
 	}

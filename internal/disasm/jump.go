@@ -2,7 +2,7 @@ package disasm
 
 import (
 	"encoding/binary"
-	"sync"
+	"math/bits"
 )
 
 const (
@@ -26,7 +26,6 @@ func JumpReferences(code []byte, pc uint64, arch string, read func(addr, size ui
 	if read == nil || len(code) > 256<<10 || pc+uint64(len(code)) < pc {
 		return nil
 	}
-	var flow *jumpFlow
 	// Almost no function has a jump table. Decode only after a raw scan finds
 	// the encoding of the compiler's dispatch instruction.
 	switch arch {
@@ -34,23 +33,25 @@ func JumpReferences(code []byte, pc uint64, arch string, read func(addr, size ui
 		if !hasAmd64Dispatch(code) {
 			return nil
 		}
-		flow = lowerAmd64Jumps(code, pc)
 	case "arm64":
 		if !hasArm64Dispatch(code) {
 			return nil
 		}
-		flow = lowerArm64Jumps(code, pc)
 	default:
 		return nil
 	}
 
+	flow := newJumpFlow(code, pc, arch)
+	if flow == nil {
+		return nil
+	}
 	defer flow.release()
 
 	// A case may dispatch again on the same index, leaving the first table as
 	// its only predecessor. Each table found can therefore bound further ones.
 	var dispatches []int
-	for i, op := range flow.ops {
-		if op.kind == jumpDispatch {
+	for i, op := range flow.cfg.Ops {
+		if op.Kind == effDispatch {
 			if len(dispatches) == 256 {
 				return nil
 			}
@@ -120,26 +121,6 @@ next:
 	return out
 }
 
-type jumpKind uint8
-
-const (
-	jumpOther    jumpKind = iota // no tracked register or stack slot changes
-	jumpBarrier                  // unknown effects
-	jumpCall                     // clobbers every register
-	jumpStop                     // control does not continue
-	jumpGoto                     // unconditional branch to target
-	jumpBranch                   // conditional branch to target
-	jumpCompare                  // compares src with value
-	jumpWrite                    // dst = unknown, zero-extended from width bits
-	jumpBound                    // dst = unknown, but at most value
-	jumpCopy                     // dst = src zero-extended from width bits
-	jumpLoad                     // dst = stack slot zero-extended from width bits
-	jumpStore                    // stack slot = low width bits of src
-	jumpAddress                  // dst = value
-	jumpOffset                   // dst = src + value
-	jumpDispatch                 // jump through table dst, indexed by src
-)
-
 type jumpLimit uint8
 
 const (
@@ -148,72 +129,47 @@ const (
 	limitEqual           // compared register <= value
 )
 
-// jumpOp is the small architecture-neutral form used to trace a dispatch.
-type jumpOp struct {
-	kind       jumpKind
-	dst, src   int8
-	width      uint8
-	setsFlags  bool
-	taken      jumpLimit // what a branch proves when it is taken
-	notTaken   jumpLimit // what a branch proves when it falls through
-	slot       int64
-	value      uint64
-	targetAddr uint64
-	entries    uint64 // table length of a resolved dispatch
+func jumpCondLimits(cond effectCond) (taken, notTaken jumpLimit) {
+	switch cond {
+	case condULT, condSLT:
+		return limitLess, limitNone
+	case condUGE, condSGE:
+		return limitNone, limitLess
+	case condULE, condSLE:
+		return limitEqual, limitNone
+	case condUGT, condSGT:
+		return limitNone, limitEqual
+	default:
+		return limitNone, limitNone
+	}
 }
 
 type jumpFlow struct {
-	pc    uint64
-	size  uint64
-	ops   []jumpOp
-	start []int32         // code offset to op index + 1, zero inside instructions
-	preds map[int][]int32 // op index to the branches that target it
+	cfg     *FuncCFG
+	preds   map[int][]int32 // op index to the branches that target it
+	entries map[int]uint64  // resolved dispatch op index to table length
 }
 
-var jumpBuffers sync.Pool
-
-func newJumpFlow(code []byte, pc uint64) *jumpFlow {
-	f, ok := jumpBuffers.Get().(*jumpFlow)
-	if !ok {
-		f = &jumpFlow{ops: make([]jumpOp, 0, len(code)/4)}
+func newJumpFlow(code []byte, pc uint64, arch string) *jumpFlow {
+	cfg := decodeFuncCFG(code, pc, arch)
+	if cfg == nil {
+		return nil
 	}
-	f.pc, f.size = pc, uint64(len(code))
-	if cap(f.start) < len(code) {
-		f.start = make([]int32, len(code))
-	} else {
-		f.start = f.start[:len(code)]
-		clear(f.start)
-	}
-	return f
+	return &jumpFlow{cfg: cfg}
 }
 
 func (f *jumpFlow) release() {
-	// No input, CFG edges or table results may survive extraction.
-	if cap(f.ops) <= 8192 && cap(f.start) <= 32<<10 {
-		f.ops = f.ops[:0]
-		f.preds = nil
-		jumpBuffers.Put(f)
+	if f != nil && f.cfg != nil {
+		f.cfg.release()
+		f.cfg = nil
 	}
-}
-
-// begin records an instruction boundary. An instruction may emit several ops.
-func (f *jumpFlow) begin(offset int) { f.start[offset] = int32(len(f.ops)) + 1 }
-
-func (f *jumpFlow) emit(op jumpOp) { f.ops = append(f.ops, op) }
-
-func (f *jumpFlow) opAt(addr uint64) (int, bool) {
-	if addr < f.pc || addr-f.pc >= f.size {
-		return 0, false
-	}
-	i := f.start[addr-f.pc]
-	return int(i) - 1, i != 0
 }
 
 func (f *jumpFlow) link() {
 	f.preds = make(map[int][]int32)
-	for i, op := range f.ops {
-		if op.kind == jumpGoto || op.kind == jumpBranch {
-			if target, ok := f.opAt(op.targetAddr); ok {
+	for i, op := range f.cfg.Ops {
+		if op.Kind == effGoto || (op.Kind == effBranch && op.Cond != condCXZ) {
+			if target, ok := f.cfg.opAt(op.Imm); ok {
 				f.preds[target] = append(f.preds[target], int32(i))
 			}
 		}
@@ -222,32 +178,81 @@ func (f *jumpFlow) link() {
 
 // linkTable adds the edges of a resolved table to the control flow.
 func (f *jumpFlow) linkTable(dispatch int, count uint64, targets map[int]struct{}) {
-	f.ops[dispatch].entries = count
+	if f.entries == nil {
+		f.entries = make(map[int]uint64)
+	}
+	f.entries[dispatch] = count
 	for target := range targets {
 		f.preds[target] = append(f.preds[target], int32(dispatch))
 	}
 }
 
+func (e InstEffect) writesSP(sp uint8) bool {
+	if e.Kind == effBarrier {
+		return true
+	}
+	if sp < 32 && e.Writes&(1<<sp) != 0 {
+		return true
+	}
+	switch e.Kind {
+	case effConst, effAddress, effCopy, effMove, effMix, effBound:
+		return e.Regs[0] == sp
+	case effLoad:
+		if e.Flags&effFlagVector != 0 {
+			return false
+		}
+		for _, r := range e.Regs[:e.N] {
+			if r == sp {
+				return true
+			}
+		}
+	default:
+	}
+	return false
+}
+
 // tableBase finds the address loaded into the base register. The compiler
 // materializes it in the dispatch block, so no branch needs to be followed.
 func (f *jumpFlow) tableBase(dispatch int) (uint64, bool) {
-	reg, offset := f.ops[dispatch].dst, f.ops[dispatch].value
+	sp := f.cfg.SP
+	reg, offset := f.cfg.Ops[dispatch].Base, f.cfg.Ops[dispatch].Imm
+	if reg >= 32 {
+		return 0, false
+	}
 	for i := dispatch - 1; i >= 0; i-- {
-		op := f.ops[i]
-		switch op.kind {
-		case jumpBarrier, jumpCall, jumpStop, jumpGoto, jumpBranch, jumpDispatch:
+		op := f.cfg.Ops[i]
+		if op.writesSP(sp) {
 			return 0, false
-		case jumpAddress:
-			if op.dst == reg {
-				return op.value + offset, true
+		}
+		switch op.Kind {
+		case effBarrier, effCall, effDuff, effStop, effGoto, effBranch, effDispatch:
+			return 0, false
+		case effAddress:
+			if op.Regs[0] == reg {
+				return op.Imm + offset, true
 			}
-		case jumpOffset:
-			if op.dst == reg {
-				reg = op.src
-				offset += op.value
+		case effMove:
+			if op.Regs[0] == reg {
+				if op.Width != 64 || op.setsFlags() || op.Base == sp || op.Base >= 32 {
+					return 0, false
+				}
+				reg = op.Base
+				offset += op.Imm
 			}
-		case jumpWrite, jumpBound, jumpCopy, jumpLoad:
-			if op.dst == reg {
+		case effConst, effCopy, effMix, effBound:
+			if op.Regs[0] == reg {
+				return 0, false
+			}
+		case effLoad:
+			if op.Flags&effFlagVector == 0 {
+				for _, r := range op.Regs[:op.N] {
+					if r == reg {
+						return 0, false
+					}
+				}
+			}
+		case effOther:
+			if op.Writes&(1<<reg) != 0 {
 				return 0, false
 			}
 		default:
@@ -296,8 +301,12 @@ type jumpSearch struct {
 }
 
 func (f *jumpFlow) entryCount(dispatch int) (uint64, bool) {
+	idx := f.cfg.Ops[dispatch].Index
+	if idx >= 32 {
+		return 0, false
+	}
 	search := jumpSearch{flow: f, visited: make(map[jumpVisit]bool)}
-	count, verdict := search.walk(dispatch, jumpState{reg: f.ops[dispatch].src, width: 64})
+	count, verdict := search.walk(dispatch, jumpState{reg: int8(idx), width: 64})
 	return count, verdict == jumpKnown && count > 0 && count <= maxJumpEntries
 }
 
@@ -309,14 +318,14 @@ func (s *jumpSearch) walk(i int, st jumpState) (uint64, jumpVerdict) {
 		if s.steps > maxJumpSteps {
 			return st.unbounded()
 		}
-		falls := i > 0 && !s.flow.ops[i-1].terminates()
+		falls := i > 0 && !s.flow.cfg.Ops[i-1].terminates()
 		preds := s.flow.preds[i]
 		if len(preds) == 0 {
 			if !falls {
 				return st.unbounded()
 			}
 			i--
-			if count, verdict := st.apply(s.flow.ops[i], false); verdict != jumpContinue {
+			if count, verdict := st.apply(s.flow, i, false); verdict != jumpContinue {
 				return count, verdict
 			}
 			continue
@@ -332,7 +341,7 @@ func (s *jumpSearch) walk(i int, st jumpState) (uint64, jumpVerdict) {
 		result := jumpImpossible
 		follow := func(p int, taken bool) bool {
 			next := st
-			count, verdict := next.apply(s.flow.ops[p], taken)
+			count, verdict := next.apply(s.flow, p, taken)
 			if verdict == jumpContinue {
 				count, verdict = s.walk(p, next)
 			}
@@ -353,26 +362,30 @@ func (s *jumpSearch) walk(i int, st jumpState) (uint64, jumpVerdict) {
 	}
 }
 
-func (op jumpOp) terminates() bool {
-	return op.kind == jumpStop || op.kind == jumpGoto || op.kind == jumpDispatch
-}
-
 // apply undoes one op, updating where the index lives before it executes.
-func (st *jumpState) apply(op jumpOp, taken bool) (uint64, jumpVerdict) {
+func (st *jumpState) apply(f *jumpFlow, i int, taken bool) (uint64, jumpVerdict) {
+	op := f.cfg.Ops[i]
+	sp := f.cfg.SP
 	flags := st.flags
-	if op.setsFlags || op.kind == jumpCompare {
+	if op.setsFlags() || op.Kind == effCompare {
 		st.flags = limitNone
 	}
-	switch op.kind {
-	case jumpBarrier, jumpStop:
+	if op.writesSP(sp) {
 		return st.unbounded()
-	case jumpDispatch:
+	}
+	switch op.Kind {
+	case effBarrier, effStop:
+		return st.unbounded()
+	case effDispatch:
 		// Reached through a resolved table, whose index was in range.
-		if op.src == st.reg {
-			return st.bounded(op.entries)
+		entries := f.entries[i]
+		if op.Index < 32 {
+			if int8(op.Index) == st.reg {
+				return st.bounded(entries)
+			}
+			st.hints[op.Index] = jumpHint{count: entries, width: 64}
 		}
-		st.hints[op.src] = jumpHint{count: op.entries, width: 64}
-	case jumpCall:
+	case effCall, effDuff:
 		if st.reg >= 0 {
 			if st.limit != 0 {
 				return st.unbounded()
@@ -382,13 +395,20 @@ func (st *jumpState) apply(op jumpOp, taken bool) (uint64, jumpVerdict) {
 			return 0, jumpImpossible
 		}
 		st.hints = [32]jumpHint{}
-	case jumpBranch:
-		st.flags = op.notTaken
-		if taken {
-			st.flags = op.taken
+	case effBranch:
+		if op.Cond == condCXZ {
+			return st.unbounded()
 		}
-	case jumpCompare:
-		count := op.value
+		t, nt := jumpCondLimits(op.Cond)
+		st.flags = nt
+		if taken {
+			st.flags = t
+		}
+	case effCompare:
+		if op.Index != effNone || op.Base >= 32 || op.Base == sp || op.Width == 0 || op.Flags&(effFlagTestZero|effFlagNegImm) != 0 {
+			return 0, jumpContinue
+		}
+		count := op.Imm
 		switch flags {
 		case limitEqual:
 			count++
@@ -399,59 +419,144 @@ func (st *jumpState) apply(op jumpOp, taken bool) (uint64, jumpVerdict) {
 		if count == 0 {
 			return 0, jumpContinue
 		}
-		if op.src == st.reg && op.width >= st.width {
+		src := int8(op.Base)
+		if src == st.reg && op.Width >= st.width {
 			// A preceding zero extension may be tighter than this guard.
 			st.constrain(count)
 			return 0, jumpContinue
 		}
-		if old := st.hints[op.src]; old.count == 0 || count < old.count {
-			st.hints[op.src] = jumpHint{count: count, width: op.width}
+		if old := st.hints[src]; old.count == 0 || count < old.count {
+			st.hints[src] = jumpHint{count: count, width: op.Width}
 		}
-	case jumpStore:
-		if st.reg >= 0 || op.slot+int64(op.width/8) <= st.slot || st.slot+int64((st.width+7)/8) <= op.slot {
+	case effStore:
+		if st.reg >= 0 || op.Base != sp {
 			return 0, jumpContinue
 		}
-		// Only a store starting at the reload and covering every tracked bit
-		// can tell us which register held the index.
-		if op.slot != st.slot || op.src < 0 || op.width < st.width {
+		byteWidth := int64(op.Width / 8)
+		if byteWidth == 0 {
 			return st.unbounded()
 		}
-		return st.move(op.src)
-	case jumpWrite, jumpBound, jumpCopy, jumpLoad, jumpAddress, jumpOffset:
-		return st.undoWrite(op)
+		stEnd := st.slot + int64((st.width+7)/8)
+		for k := range int(op.N) {
+			slot := int64(op.Imm) + int64(k)*byteWidth
+			if slot+byteWidth <= st.slot || stEnd <= slot {
+				continue
+			}
+			// Only a store starting at the reload and covering every tracked bit
+			// can tell us which register held the index.
+			src := int8(-1)
+			if op.Flags&effFlagVector == 0 && op.Regs[k] < 32 {
+				src = int8(op.Regs[k])
+			}
+			if slot != st.slot || src < 0 || op.Width < st.width {
+				return st.unbounded()
+			}
+			return st.move(src)
+		}
+	case effClear:
+		if st.reg >= 0 || op.Base != sp {
+			return 0, jumpContinue
+		}
+		if op.Width == 0 || op.Width > 16 {
+			return st.unbounded()
+		}
+		slot, byteWidth := int64(op.Imm), int64(op.Width)
+		if slot+byteWidth <= st.slot || st.slot+int64((st.width+7)/8) <= slot {
+			return 0, jumpContinue
+		}
+		return st.unbounded()
+	case effWild:
+		if op.Base == sp {
+			return st.unbounded()
+		}
+	case effLoad:
+		if op.Flags&effFlagVector != 0 {
+			return 0, jumpContinue
+		}
+		w := op.Width
+		if op.Flags&effFlagSignExt != 0 {
+			w = 0
+		}
+		hit := -1
+		var hitHint jumpHint
+		for k := range int(op.N) {
+			r := op.Regs[k]
+			if r >= 32 {
+				continue
+			}
+			hint := st.hints[r]
+			st.hints[r] = jumpHint{}
+			if int8(r) == st.reg {
+				hit, hitHint = k, hint
+			}
+		}
+		if hit < 0 {
+			return 0, jumpContinue
+		}
+		st.applyWidthAndHint(w, hitHint)
+		if op.Base == sp && op.Flags&effFlagSignExt == 0 && w != 0 {
+			st.reg, st.slot = -1, int64(op.Imm)+int64(hit)*int64(w/8)
+			return 0, jumpContinue
+		}
+		return st.unbounded()
+	case effCopy, effBound, effConst, effAddress, effMove, effMix:
+		r := op.Regs[0]
+		if r >= 32 {
+			return 0, jumpContinue
+		}
+		hint := st.hints[r]
+		st.hints[r] = jumpHint{}
+		if int8(r) != st.reg {
+			return 0, jumpContinue
+		}
+		st.applyWidthAndHint(op.Width, hint)
+		if op.Kind == effBound && op.Imm < maxJumpEntries {
+			return st.bounded(op.Imm + 1)
+		}
+		if op.Kind == effCopy && op.Base < 32 {
+			return st.move(int8(op.Base))
+		}
+		return st.unbounded()
+	case effOther:
+		if op.Writes == 0 {
+			return 0, jumpContinue
+		}
+		matched := false
+		var hitHint jumpHint
+		for mask := op.Writes; mask != 0; {
+			r := uint8(bits.TrailingZeros32(mask))
+			mask &= mask - 1
+			hint := st.hints[r]
+			st.hints[r] = jumpHint{}
+			if int8(r) == st.reg {
+				matched, hitHint = true, hint
+			}
+		}
+		if !matched {
+			return 0, jumpContinue
+		}
+		w := uint8(0)
+		if op.Width != 0 && op.Regs[0] == uint8(st.reg) {
+			w = op.Width
+		}
+		st.applyWidthAndHint(w, hitHint)
+		return st.unbounded()
 	default:
 	}
 	return 0, jumpContinue
 }
 
-func (st *jumpState) undoWrite(op jumpOp) (uint64, jumpVerdict) {
-	hint := st.hints[op.dst]
-	st.hints[op.dst] = jumpHint{}
-	if op.dst != st.reg {
-		return 0, jumpContinue
-	}
-	if op.width != 0 {
-		st.width = min(st.width, op.width)
+func (st *jumpState) applyWidthAndHint(width uint8, hint jumpHint) {
+	if width != 0 {
+		st.width = min(st.width, width)
 		if st.width <= 16 {
 			st.constrain(1 << st.width)
 		}
 	}
 	// A narrow comparison covers the whole index if this write cleared
 	// the bits above it.
-	if hint.count != 0 && op.width != 0 && hint.width >= st.width {
+	if hint.count != 0 && width != 0 && hint.width >= st.width {
 		st.constrain(hint.count)
-	}
-	if op.kind == jumpBound && op.value < maxJumpEntries {
-		return st.bounded(op.value + 1)
-	}
-	switch op.kind {
-	case jumpCopy:
-		return st.move(op.src)
-	case jumpLoad:
-		st.reg, st.slot = -1, op.slot
-		return 0, jumpContinue
-	default:
-		return st.unbounded()
 	}
 }
 
@@ -501,8 +606,8 @@ func (f *jumpFlow) tableTargets(base, count uint64, read func(addr, size uint64)
 			addr = resolve(addr, base+offset)
 		}
 		// The entry block has no predecessors, so it is never a switch target.
-		target, ok := f.opAt(addr)
-		if !ok || addr == f.pc {
+		target, ok := f.cfg.opAt(addr)
+		if !ok || addr == f.cfg.PC {
 			return nil, false
 		}
 		targets[target] = struct{}{}

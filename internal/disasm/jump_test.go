@@ -143,9 +143,17 @@ func TestArm64JumpLoadExtension(t *testing.T) {
 		0x38626820: 8, 0x78626820: 16, // LDRB, LDRH
 		0x38e26820: 0, 0x78e26820: 0, // LDRSB W, LDRSH W
 	} {
-		var f jumpFlow
-		lowerArm64Jump(&f, ins, 0)
-		require.Equal(t, []jumpOp{{kind: jumpWrite, width: width}}, f.ops, "%#x", ins)
+		// Load X0, then dispatch on X0. Only zero-extending narrow loads bound X0.
+		f := newJumpFlow(descA64{ins, 0xf860783b, 0xd61f0360}.bytes(), jumpTestCode, "arm64")
+		f.link()
+		n, ok := f.entryCount(len(f.cfg.Ops) - 1)
+		if width != 0 {
+			require.True(t, ok, "%#x", ins)
+			require.Equal(t, uint64(1)<<width, n, "%#x", ins)
+		} else {
+			require.False(t, ok, "%#x", ins)
+		}
+		f.release()
 	}
 }
 
@@ -163,9 +171,9 @@ func TestArm64JumpSpillClobbers(t *testing.T) {
 		0x29000be1: true, 0xf80103e1: true, // adjacent stores
 	} {
 		// Guard X0, spill it to [SP,#8], overwrite, reload and dispatch.
-		f := lowerArm64Jumps(descA64{0xf100081f, 0x54000108, 0xf90007e0, ins, 0xf94007e0, 0xf860783b, 0xd61f0360}.bytes(), jumpTestCode)
+		f := newJumpFlow(descA64{0xf100081f, 0x54000108, 0xf90007e0, ins, 0xf94007e0, 0xf860783b, 0xd61f0360}.bytes(), jumpTestCode, "arm64")
 		f.link()
-		n, ok := f.entryCount(len(f.ops) - 1)
+		n, ok := f.entryCount(len(f.cfg.Ops) - 1)
 		require.Equal(t, valid, ok, "%#x", ins)
 		if ok {
 			require.Equal(t, uint64(3), n)
@@ -183,9 +191,9 @@ func TestAmd64JumpSpillClobbers(t *testing.T) {
 	} {
 		// CMP RAX,2; JA outside; MOV [RSP+8],RAX; ...; MOV RAX,[RSP+8]; JMP [RCX+RAX*8]
 		code := sliceReadBytes(t, "4883f802777f4889442408"+middle+"488b442408ff24c1")
-		f := lowerAmd64Jumps(code, jumpTestCode)
+		f := newJumpFlow(code, jumpTestCode, "amd64")
 		f.link()
-		n, ok := f.entryCount(len(f.ops) - 1)
+		n, ok := f.entryCount(len(f.cfg.Ops) - 1)
 		require.Equal(t, name == "adjacent", ok, name)
 		if ok {
 			require.Equal(t, uint64(3), n)
@@ -203,9 +211,9 @@ func TestAmd64JumpExtensionBounds(t *testing.T) {
 		"0fb601483d02000000777f":   3,
 		"4881f900040000777f0fb6c1": 256, // wider guard before copy
 	} {
-		f := lowerAmd64Jumps(sliceReadBytes(t, prefix+"ff24c1"), jumpTestCode)
+		f := newJumpFlow(sliceReadBytes(t, prefix+"ff24c1"), jumpTestCode, "amd64")
 		f.link()
-		n, ok := f.entryCount(len(f.ops) - 1)
+		n, ok := f.entryCount(len(f.cfg.Ops) - 1)
 		require.Equal(t, want != 0, ok, prefix)
 		require.Equal(t, want, n, prefix)
 		f.release()
@@ -214,9 +222,9 @@ func TestAmd64JumpExtensionBounds(t *testing.T) {
 
 func TestAmd64JumpImplicitWrite(t *testing.T) {
 	// MULQ [RSP+8] changes RAX even though the memory operand is read-only.
-	f := lowerAmd64Jumps(sliceReadBytes(t, "4883f802777f48f7642408ff24c1"), jumpTestCode)
+	f := newJumpFlow(sliceReadBytes(t, "4883f802777f48f7642408ff24c1"), jumpTestCode, "amd64")
 	defer f.release()
 	f.link()
-	_, ok := f.entryCount(len(f.ops) - 1)
+	_, ok := f.entryCount(len(f.cfg.Ops) - 1)
 	require.False(t, ok)
 }

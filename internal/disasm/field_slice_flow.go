@@ -2,6 +2,7 @@ package disasm
 
 import (
 	"maps"
+	"math/bits"
 	"slices"
 )
 
@@ -16,35 +17,6 @@ const (
 	fieldBottom     = -1 << 62
 )
 
-// Locations are general registers, then two words for each vector register.
-const (
-	fieldVector = 32
-	fieldRegs   = fieldVector + 64
-	fieldZero   = 253 // reads as zero, ignores writes
-	fieldStatic = 254 // memory operand with a static address
-	fieldNone   = 255
-)
-
-const (
-	fopOther   uint8 = iota // clobbers the registers in writes
-	fopConst                // regs[0] = value
-	fopAddress              // regs[0] = static address value
-	fopMove                 // regs[0] = base + value
-	fopMove32               // regs[0] = uint32(base)
-	fopMix                  // regs[0] depends on base and index
-	fopLoad                 // regs[:n] = 8-byte words at base + value
-	fopStore                // 8-byte words at base + value = regs[:n]
-	fopClear                // width other bytes stored at base + value
-	fopWild                 // store at an unknown offset from base
-	fopVector               // clobbers vector register regs[0]
-	fopCompare              // flags = base <=> index, or value without index
-	fopBranch               // goes to value if cond, else continues
-	fopJump                 // goes to value
-	fopCall                 // calls value; zero for an indirect call
-	fopDuff                 // DUFFZERO or DUFFCOPY
-	fopStop                 // never continues
-)
-
 const (
 	fieldAlways uint8 = iota // condition not modeled
 	fieldEQ
@@ -55,17 +27,23 @@ const (
 	fieldLE
 )
 
-type fieldOp struct {
-	value       uint64
-	offset      uint32
-	writes      uint32
-	kind, n     uint8
-	regs        [4]uint8
-	base, index uint8
-	cond        uint8
-	width       uint8
-	keepFlags   bool
-	push        bool
+func fieldCond(c effectCond) uint8 {
+	switch c {
+	case condEQ, condCBZ:
+		return fieldEQ
+	case condNE, condCBNZ:
+		return fieldNE
+	case condULT, condSLT:
+		return fieldLT
+	case condUGE, condSGE:
+		return fieldGE
+	case condUGT, condSGT:
+		return fieldGT
+	case condULE, condSLE:
+		return fieldLE
+	default:
+		return fieldAlways
+	}
 }
 
 const (
@@ -112,7 +90,7 @@ type fieldSymbol struct {
 }
 
 type fieldState struct {
-	regs        [fieldRegs]fieldValue
+	regs        [effRegs]fieldValue
 	slots       map[int64]fieldValue // words, by offset from the entry stack pointer
 	left, right fieldValue
 	compared    bool
@@ -125,24 +103,21 @@ func (s *fieldState) clone() *fieldState {
 }
 
 func (s *fieldState) get(r uint8) fieldValue {
-	if r == fieldZero {
+	if r == effZero {
 		return fieldValue{kind: fieldConst}
 	}
 	return s.regs[r]
 }
 
 func (s *fieldState) set(r uint8, v fieldValue) {
-	if r < fieldRegs {
+	if r < effRegs {
 		s.regs[r] = v
 	}
 }
 
-type fieldBlock struct {
-	first, last int // operations [first, last)
-	taken, next int // successor blocks, or -1
-	preds       []int
-	in, out     *fieldState
-	queued      bool
+type fieldBlockState struct {
+	in, out *fieldState
+	queued  bool
 }
 
 type fieldRead struct {
@@ -152,8 +127,8 @@ type fieldRead struct {
 
 type fieldFlow struct {
 	runtimeCalls FieldRuntime
-	ops          []fieldOp
-	blocks       []fieldBlock
+	cfg          *FuncCFG
+	blocks       []fieldBlockState
 	symbols      []fieldSymbol
 	index        map[fieldSymbol]uint32
 	params       []uint8
@@ -175,95 +150,68 @@ func newFieldFlow(code []byte, pc uint64, arch string, runtimeCalls FieldRuntime
 	if len(code) == 0 || len(code) > FieldCodeLimit || pc+uint64(len(code)) < pc {
 		return nil
 	}
-	f := &fieldFlow{runtimeCalls: runtimeCalls, index: make(map[fieldSymbol]uint32), escaped: fieldTop}
-	var ok bool
+	cfg := decodeFuncCFG(code, pc, arch)
+	if cfg == nil {
+		return nil
+	}
+	if cfg.BadDecode || cfg.HasIndirect || cfg.HasUnknownFlow {
+		cfg.release()
+		return nil
+	}
+	f := &fieldFlow{
+		runtimeCalls: runtimeCalls,
+		cfg:          cfg,
+		index:        make(map[fieldSymbol]uint32),
+		sp:           cfg.SP,
+		bp:           cfg.BP,
+		escaped:      fieldTop,
+	}
 	switch arch {
 	case "amd64":
 		for _, r := range amd64ABI {
 			f.params = append(f.params, uint8(r))
 		}
-		f.sp, f.bp, f.helpers = 4, 5, []uint8{7}
+		f.helpers = []uint8{7}
 		f.duffWrites = 1<<6 | 1<<7
-		ok = f.decodeX86(code, pc)
 	case "arm64":
 		for r := range uint8(16) {
 			f.params = append(f.params, r)
 		}
 		// The word at the stack pointer holds the return address.
-		f.sp, f.bp, f.outBase, f.helpers = 31, 29, 8, []uint8{20, 21}
+		f.outBase, f.helpers = 8, []uint8{20, 21}
 		f.duffWrites = 1<<16 | 1<<17 | 1<<20 | 1<<21 | 1<<26 | 1<<27 | 1<<30
-		ok = f.decodeA64(code, pc)
 	default:
-	}
-	for i := range f.ops {
-		op := &f.ops[i]
-		if op.kind != fopCall || op.value == 0 {
-			continue
-		}
-		if descriptorNoReturn(runtimeCalls.Entries[op.value]) {
-			op.kind = fopStop
-		} else if runtimeCalls.duff(op.value) {
-			op.kind = fopDuff
-		}
-	}
-	if !ok || !f.link(uint64(len(code)), pc) {
+		cfg.release()
 		return nil
 	}
+	for i := range cfg.Ops {
+		op := &cfg.Ops[i]
+		if op.Kind == effBarrier || op.Writes&(1<<f.sp) != 0 {
+			cfg.release()
+			return nil
+		}
+		if op.Kind != effCall || op.Imm == 0 {
+			continue
+		}
+		if descriptorNoReturn(runtimeCalls.Entries[op.Imm]) {
+			op.Kind = effStop
+		} else if runtimeCalls.duff(op.Imm) {
+			op.Kind = effDuff
+		}
+	}
+	if !cfg.buildBlocks(fieldBlockLimit) {
+		cfg.release()
+		return nil
+	}
+	f.blocks = make([]fieldBlockState, len(cfg.Blocks))
 	return f
 }
 
-// link splits the operations into blocks. A branch into the middle of an
-// instruction means that the decoding cannot be trusted.
-func (f *fieldFlow) link(size, pc uint64) bool {
-	starts := []uint32{0}
-	for i := range f.ops {
-		op := &f.ops[i]
-		if op.kind == fopBranch || op.kind == fopJump {
-			if t := op.value - pc; t < size {
-				starts = append(starts, uint32(t))
-			}
-		}
-		if (op.kind == fopBranch || op.kind == fopJump || op.kind == fopStop) && i+1 < len(f.ops) {
-			starts = append(starts, f.ops[i+1].offset)
-		}
+func (f *fieldFlow) release() {
+	if f != nil && f.cfg != nil {
+		f.cfg.release()
+		f.cfg = nil
 	}
-	slices.Sort(starts)
-	starts = slices.Compact(starts)
-	if len(starts) > fieldBlockLimit {
-		return false
-	}
-	op := 0
-	for _, start := range starts {
-		for op < len(f.ops) && f.ops[op].offset < start {
-			op++
-		}
-		if op == len(f.ops) || f.ops[op].offset != start {
-			return false
-		}
-		if n := len(f.blocks); n > 0 {
-			f.blocks[n-1].last = op
-		}
-		f.blocks = append(f.blocks, fieldBlock{first: op, last: len(f.ops), taken: -1, next: -1})
-	}
-	for i := range f.blocks {
-		b := &f.blocks[i]
-		op := &f.ops[b.last-1]
-		if t := op.value - pc; (op.kind == fopBranch || op.kind == fopJump) && t < size {
-			b.taken, _ = slices.BinarySearch(starts, uint32(t))
-		}
-		if op.kind != fopJump && op.kind != fopStop && i+1 < len(f.blocks) {
-			b.next = i + 1
-		}
-	}
-	for i, b := range f.blocks {
-		if b.taken >= 0 {
-			f.blocks[b.taken].preds = append(f.blocks[b.taken].preds, i)
-		}
-		if b.next >= 0 && b.next != b.taken {
-			f.blocks[b.next].preds = append(f.blocks[b.next].preds, i)
-		}
-	}
-	return true
 }
 
 func (f *fieldFlow) symbol(s fieldSymbol) fieldValue {
@@ -279,7 +227,7 @@ func (f *fieldFlow) symbol(s fieldSymbol) fieldValue {
 // run finds the state at the start of every block. A budget bounds the work;
 // a function that exceeds it has no result.
 func (f *fieldFlow) run() bool {
-	budget := 32*len(f.ops) + 4096
+	budget := 32*len(f.cfg.Ops) + 4096
 	for {
 		// Which slots a call may change depends on every address stored
 		// anywhere in the function, so repeat until that is known.
@@ -308,9 +256,10 @@ func (f *fieldFlow) solve(budget *int) bool {
 	for len(work) > 0 {
 		b := work[len(work)-1]
 		work = work[:len(work)-1]
+		cfgBlock := &f.cfg.Blocks[b]
 		block := &f.blocks[b]
 		block.queued = false
-		*budget -= block.last - block.first + 8*(1+len(block.preds))
+		*budget -= cfgBlock.Last - cfgBlock.First + 8*(1+len(cfgBlock.Preds))
 		if *budget < 0 || len(f.symbols) > 1<<16 {
 			return false
 		}
@@ -322,7 +271,7 @@ func (f *fieldFlow) solve(budget *int) bool {
 		if f.exec(b); f.failed {
 			return false
 		}
-		for _, succ := range [2]int{block.next, block.taken} {
+		for _, succ := range [2]int{cfgBlock.Next, cfgBlock.Taken} {
 			if succ >= 0 && !f.blocks[succ].queued {
 				f.blocks[succ].queued = true
 				work = append(work, succ)
@@ -349,7 +298,7 @@ func (f *fieldFlow) join(b int) *fieldState {
 	if b == 0 {
 		from = append(from, f.entry())
 	}
-	for _, p := range f.blocks[b].preds {
+	for _, p := range f.cfg.Blocks[b].Preds {
 		if f.blocks[p].out != nil {
 			from = append(from, f.blocks[p].out)
 		}
@@ -420,80 +369,127 @@ func fieldConflict(values []fieldValue, self fieldValue) fieldValue {
 }
 
 func (f *fieldFlow) exec(b int) {
+	cfgBlock := &f.cfg.Blocks[b]
 	block := &f.blocks[b]
 	s := block.in.clone()
 	s.compared = false // a condition only counts in the block that compares
-	for i := block.first; i < block.last && !f.failed; i++ {
-		f.step(s, &f.ops[i], b)
+	for i := cfgBlock.First; i < cfgBlock.Last && !f.failed; i++ {
+		f.step(s, &f.cfg.Ops[i], b)
 		f.failed = f.failed || s.regs[f.sp].kind != fieldFrame
 	}
 	block.out = s
 }
 
-func (f *fieldFlow) step(s *fieldState, op *fieldOp, b int) {
-	switch op.kind {
-	case fopConst:
-		s.set(op.regs[0], fieldValue{kind: fieldConst, off: op.value})
-	case fopAddress:
-		s.set(op.regs[0], fieldValue{kind: fieldAddr, off: op.value})
-	case fopMove:
-		v := s.get(op.base).add(op.value)
-		if op.regs[0] != f.bp && op.regs[0] != f.sp {
+func (f *fieldFlow) step(s *fieldState, op *InstEffect, b int) {
+	switch op.Kind {
+	case effConst:
+		s.set(op.Regs[0], fieldValue{kind: fieldConst, off: op.Imm})
+	case effAddress:
+		s.set(op.Regs[0], fieldValue{kind: fieldAddr, off: op.Imm})
+	case effMove:
+		v := s.get(op.Base).add(op.Imm)
+		if op.Regs[0] != f.bp && op.Regs[0] != f.sp {
 			f.argument(s, v)
 		}
-		s.set(op.regs[0], v)
-	case fopMove32:
-		v := s.get(op.base)
-		if v.kind == fieldConst {
-			v.off = uint64(uint32(v.off))
-		} else {
-			v = fieldValue{kind: fieldUnknown}
+		s.set(op.Regs[0], v)
+	case effCopy:
+		switch op.Width {
+		case 64:
+			v := s.get(op.Base)
+			if op.Regs[0] != f.bp && op.Regs[0] != f.sp {
+				f.argument(s, v)
+			}
+			s.set(op.Regs[0], v)
+		case 32:
+			v := s.get(op.Base)
+			if v.kind == fieldConst {
+				v.off = uint64(uint32(v.off))
+			} else {
+				v = fieldValue{kind: fieldUnknown}
+			}
+			s.set(op.Regs[0], v)
+		default:
+			s.set(op.Regs[0], fieldValue{kind: fieldUnknown})
 		}
-		s.set(op.regs[0], v)
-	case fopMix:
+	case effMix:
 		v := fieldValue{kind: fieldUnknown}
-		for _, r := range [2]uint8{op.base, op.index} {
-			if r != fieldNone && s.get(r).stack() {
+		for _, r := range [2]uint8{op.Base, op.Index} {
+			if r != effNone && s.get(r).stack() {
 				v.kind = fieldSpill
 			}
 		}
-		s.set(op.regs[0], v)
-	case fopLoad:
-		f.load(s, op, b)
-	case fopStore, fopClear:
-		f.store(s, op)
-	case fopWild:
-		if s.get(op.base).stack() {
+		s.set(op.Regs[0], v)
+	case effBound:
+		s.set(op.Regs[0], fieldValue{kind: fieldUnknown})
+	case effLoad:
+		if op.Width == 64 && op.Base != effNone {
+			f.load(s, op, b)
+		} else {
+			for _, r := range op.Regs[:op.N] {
+				s.set(r, fieldValue{kind: fieldUnknown})
+			}
+		}
+	case effStore:
+		if op.Width == 64 {
+			f.store(s, op)
+		} else {
+			f.clearSlots(s, op, int64(op.Width/8)*int64(op.N))
+		}
+	case effClear:
+		size := int64(op.Width)
+		if size == 0 {
+			size = 16
+		}
+		f.clearSlots(s, op, size)
+	case effWild:
+		if op.Base != effNone && s.get(op.Base).stack() {
 			clear(s.slots)
 		}
-	case fopVector:
-		s.regs[fieldVector+2*op.regs[0]] = fieldValue{kind: fieldUnknown}
-		s.regs[fieldVector+2*op.regs[0]+1] = fieldValue{kind: fieldUnknown}
-	case fopCompare:
-		s.left, s.right, s.compared = s.get(op.base), fieldValue{kind: fieldConst, off: op.value}, true
-		if op.index != fieldNone {
-			s.right = s.get(op.index)
+	case effVectorOp:
+		if op.N == 0 {
+			for r := range uint8(32) {
+				s.regs[effVector+2*r] = fieldValue{kind: fieldUnknown}
+				s.regs[effVector+2*r+1] = fieldValue{kind: fieldUnknown}
+			}
+		} else {
+			for _, r := range op.Regs[:op.N] {
+				s.regs[effVector+2*r] = fieldValue{kind: fieldUnknown}
+				s.regs[effVector+2*r+1] = fieldValue{kind: fieldUnknown}
+			}
 		}
-	case fopCall, fopDuff:
+	case effCompare:
+		if op.Width == 64 {
+			s.left, s.right, s.compared = s.get(op.Base), fieldValue{kind: fieldConst, off: op.Imm}, true
+			if op.Index != effNone {
+				s.right = s.get(op.Index)
+			}
+		} else {
+			s.compared = false
+		}
+	case effBranch:
+		if op.Cond == condCBZ || op.Cond == condCBNZ {
+			s.left, s.right, s.compared = s.get(op.Base), fieldValue{kind: fieldConst}, true
+		}
+	case effCall, effDuff:
 		f.call(s, op)
 	default:
 	}
-	for r := range uint8(32) {
-		if op.writes&(1<<r) != 0 {
-			s.regs[r] = fieldValue{kind: fieldUnknown}
-		}
+	for mask := op.Writes; mask != 0; {
+		r := uint8(bits.TrailingZeros32(mask))
+		mask &= mask - 1
+		s.regs[r] = fieldValue{kind: fieldUnknown}
 	}
-	if !op.keepFlags {
+	if op.setsFlags() && op.Kind != effCompare {
 		s.compared = false
 	}
 }
 
-func (f *fieldFlow) load(s *fieldState, op *fieldOp, b int) {
-	base := fieldValue{kind: fieldAddr, off: op.value}
-	if op.base != fieldStatic {
-		base = s.get(op.base).add(op.value)
+func (f *fieldFlow) load(s *fieldState, op *InstEffect, b int) {
+	base := fieldValue{kind: fieldAddr, off: op.Imm}
+	if op.Base != effStatic {
+		base = s.get(op.Base).add(op.Imm)
 	}
-	for i, r := range op.regs[:op.n] {
+	for i, r := range op.Regs[:op.N] {
 		addr := base.add(8 * uint64(i))
 		v := fieldValue{kind: fieldUnknown}
 		switch addr.kind {
@@ -523,51 +519,68 @@ func (f *fieldFlow) argument(s *fieldState, v fieldValue) {
 	}
 }
 
-func (f *fieldFlow) store(s *fieldState, op *fieldOp) {
-	var words [4]fieldValue
-	size := int64(op.width)
-	if op.kind == fopStore {
-		size = 8 * int64(op.n)
-		for i, r := range op.regs[:op.n] {
-			words[i] = s.get(r)
-			if words[i].kind == fieldFrame && r != f.bp {
-				f.escaped = min(f.escaped, int64(words[i].off))
-			} else if words[i].kind == fieldSpill {
-				f.escaped = fieldBottom
-			}
-		}
-	}
-	if op.base == fieldStatic || op.base == fieldNone {
+func (f *fieldFlow) clearSlots(s *fieldState, op *InstEffect, size int64) {
+	if op.Base == effStatic || op.Base == effNone {
 		return
 	}
-	// Go stores through a pointer write the variable's own type, and the
-	// function initializes a variable directly before its address is used. So
-	// a pointer that is not derived from the stack pointer here cannot give a
-	// slot another type.
-	addr := s.get(op.base).add(op.value)
+	addr := s.get(op.Base).add(op.Imm)
 	if addr.kind == fieldSpill {
 		clear(s.slots)
 	}
 	if addr.kind != fieldFrame {
 		return
 	}
-	if !op.push {
+	if op.Flags&effFlagPush == 0 {
 		f.argument(s, addr)
 	}
 	from := int64(addr.off)
 	for off := from - 7; off < from+size; off++ {
 		delete(s.slots, off)
 	}
-	for i := range int64(op.n) {
+}
+
+func (f *fieldFlow) store(s *fieldState, op *InstEffect) {
+	var words [4]fieldValue
+	size := 8 * int64(op.N)
+	for i, r := range op.Regs[:op.N] {
+		words[i] = s.get(r)
+		if words[i].kind == fieldFrame && r != f.bp {
+			f.escaped = min(f.escaped, int64(words[i].off))
+		} else if words[i].kind == fieldSpill {
+			f.escaped = fieldBottom
+		}
+	}
+	if op.Base == effStatic || op.Base == effNone {
+		return
+	}
+	// Go stores through a pointer write the variable's own type, and the
+	// function initializes a variable directly before its address is used. So
+	// a pointer that is not derived from the stack pointer here cannot give a
+	// slot another type.
+	addr := s.get(op.Base).add(op.Imm)
+	if addr.kind == fieldSpill {
+		clear(s.slots)
+	}
+	if addr.kind != fieldFrame {
+		return
+	}
+	if op.Flags&effFlagPush == 0 {
+		f.argument(s, addr)
+	}
+	from := int64(addr.off)
+	for off := from - 7; off < from+size; off++ {
+		delete(s.slots, off)
+	}
+	for i := range int64(op.N) {
 		if words[i].kind > fieldUnknown && len(s.slots) < fieldSlotLimit {
 			s.slots[from+8*i] = words[i]
 		}
 	}
 }
 
-func (f *fieldFlow) call(s *fieldState, op *fieldOp) {
-	if f.recording && f.wanted != nil && op.kind == fopCall && op.value != 0 {
-		f.recordCall(s, op.value)
+func (f *fieldFlow) call(s *fieldState, op *InstEffect) {
+	if f.recording && f.wanted != nil && op.Kind == effCall && op.Imm != 0 {
+		f.recordCall(s, op.Imm)
 	}
 	from := f.escaped
 	consider := func(r uint8) {
@@ -583,7 +596,7 @@ func (f *fieldFlow) call(s *fieldState, op *fieldOp) {
 	// runtime.mapassign_faststr takes (*MapType, *Map, string). After
 	// those four words the compiler may leave a pointer to a local copy
 	// of the enclosing struct in the next register.
-	if f.runtimeCalls.Entries[op.value] == "mapassign_faststr" {
+	if f.runtimeCalls.Entries[op.Imm] == "mapassign_faststr" {
 		params = params[:4]
 	}
 	for _, r := range params {
@@ -601,10 +614,10 @@ func (f *fieldFlow) call(s *fieldState, op *fieldOp) {
 			delete(s.slots, off)
 		}
 	}
-	if op.kind == fopDuff {
+	if op.Kind == effDuff {
 		// The compiler keeps live arguments in other general registers.
-		clear(s.regs[fieldVector:])
-		for r := range uint8(fieldVector) {
+		clear(s.regs[effVector:])
+		for r := range uint8(effVector) {
 			if f.duffWrites&(1<<r) != 0 {
 				s.regs[r] = fieldValue{}
 			}
@@ -612,7 +625,7 @@ func (f *fieldFlow) call(s *fieldState, op *fieldOp) {
 		return
 	}
 	sp := s.regs[f.sp]
-	s.regs = [fieldRegs]fieldValue{}
+	s.regs = [effRegs]fieldValue{}
 	s.regs[f.sp] = sp
 }
 

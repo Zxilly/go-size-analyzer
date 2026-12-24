@@ -13,7 +13,7 @@ const (
 //	LEAQ b(SB), DI; MOVBLZX (DI)(CX*1), DI; TESTL DI, DI; JNE done
 //
 // The missing check only proves that b has at least n elements, so the result
-// is a prefix of b, as in parallelArrays. That holds as long as the check of a
+// is a prefix of b. That holds as long as the check of a
 // is what bounds the index: nothing on the way to b may compare the index
 // again, and the index must not have a smaller limit that only lacked a sign
 // check (i%5). Hence the branch between the tables has to test the value just
@@ -171,4 +171,22 @@ func shortTest(code []byte, arch string, loaded uint8, element bool) bool {
 		return shortTestX86(code, loaded, element)
 	}
 	return shortTestARM(arrayLE.Uint32(code), loaded)
+}
+
+// Match only the frame setup before the comparison, including the arm64
+// stack check. Neither sequence touches integer argument registers.
+func arrayArgument(prefix []byte, arch string, reg uint8) bool {
+	if arch == "amd64" {
+		switch reg {
+		case 1, 4, 2, 8, 7, 9, 10, 11, 12: // AX, BX, CX, DI, SI, R8-R11
+			return string(prefix) == "\x55\x48\x89\xe5" ||
+				len(prefix) == 8 && string(prefix[:7]) == "\x55\x48\x89\xe5\x48\x83\xec"
+		}
+		return false
+	}
+	return reg > 0 && reg <= 16 && len(prefix) == 24 &&
+		arrayLE.Uint32(prefix) == 0xf9400b90 && arrayLE.Uint32(prefix[4:]) == 0xeb3063ff &&
+		arrayLE.Uint32(prefix[8:])&0xff00001f == 0x54000009 &&
+		arrayLE.Uint32(prefix[12:])&0xffe00fff == 0xf8000ffe &&
+		arrayLE.Uint32(prefix[16:]) == 0xf81f83fd && arrayLE.Uint32(prefix[20:]) == 0xd10023fd
 }

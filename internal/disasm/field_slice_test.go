@@ -22,7 +22,7 @@ func TestFieldSliceCallClobbers(t *testing.T) {
 		state := f.entry()
 		state.regs[f.params[tc.arg]] = fieldValue{kind: fieldFrame, off: ^uint64(63)}
 		state.slots[-24] = state.regs[0]
-		f.call(state, &fieldOp{kind: fopCall, value: 100})
+		f.call(state, &InstEffect{Kind: effCall, Imm: 100})
 		if _, ok := state.slots[-24]; ok != tc.preserved {
 			t.Errorf("call %q with pointer in register argument %d preserved slot = %t", tc.name, tc.arg, ok)
 		}
@@ -31,9 +31,10 @@ func TestFieldSliceCallClobbers(t *testing.T) {
 
 func TestFieldSlicePrefetch(t *testing.T) {
 	for _, ins := range []uint32{0xf9800020, 0xf8800020, 0xf8a26820} {
-		var f fieldFlow
-		if !f.appendA64(ins, 0) || len(f.ops) != 1 || f.ops[0] != (fieldOp{keepFlags: true}) {
-			t.Errorf("prefetch %#x changed state: %+v", ins, f.ops)
+		var cfg FuncCFG
+		appendEffectA64(&cfg, ins, 0)
+		if len(cfg.Ops) != 1 || cfg.Ops[0] != (InstEffect{}) {
+			t.Errorf("prefetch %#x changed state: %+v", ins, cfg.Ops)
 		}
 	}
 }
@@ -111,11 +112,11 @@ func TestFieldSliceDuffClobbers(t *testing.T) {
 	f := fieldFlow{params: []uint8{0, 3, 1, 7, 6}, helpers: []uint8{7}, duffWrites: 1<<6 | 1<<7, sp: 4, escaped: fieldTop, index: make(map[fieldSymbol]uint32)}
 	state := f.entry()
 	state.regs[7] = fieldValue{kind: fieldFrame, off: ^uint64(63)}
-	state.regs[fieldVector] = state.regs[0]
+	state.regs[effVector] = state.regs[0]
 	state.slots[-24], state.slots[-80] = state.regs[0], state.regs[0]
 	want := state.regs
-	want[6], want[7], want[fieldVector] = fieldValue{}, fieldValue{}, fieldValue{}
-	f.call(state, &fieldOp{kind: fopDuff, value: 100})
+	want[6], want[7], want[effVector] = fieldValue{}, fieldValue{}, fieldValue{}
+	f.call(state, &InstEffect{Kind: effDuff, Imm: 100})
 	if state.regs != want {
 		t.Errorf("registers = %+v", state.regs)
 	}
@@ -132,7 +133,7 @@ func TestFieldSliceEscapedArguments(t *testing.T) {
 	s.regs[0] = fieldValue{} // undefined first argument
 	s.regs[1] = fieldValue{kind: fieldFrame, off: ^uint64(63)}
 	s.slots[-24] = s.regs[3]
-	f.call(s, &fieldOp{kind: fopCall})
+	f.call(s, &InstEffect{Kind: effCall})
 	if len(s.slots) != 0 {
 		t.Fatal("missed pointer in later argument")
 	}
@@ -144,27 +145,27 @@ func TestFieldSliceEscapedStores(t *testing.T) {
 		"arm64":   descA64{0xf8226820}.bytes(),    // STR X0,[X1,X2]
 		"release": descA64{0xc89ffc20}.bytes(),    // STLR X0,[X1]
 	} {
-		f := fieldFlow{sp: 4, bp: 5, escaped: fieldTop}
-		var ok bool
+		arch := "arm64"
 		if name == "amd64" {
-			ok = f.decodeX86(code, 0)
-		} else {
-			ok = f.decodeA64(code, 0)
+			arch = "amd64"
 		}
-		if !ok {
+		cfg := decodeFuncCFG(code, 0, arch)
+		if cfg == nil || cfg.BadDecode {
 			t.Fatalf("%s: decode failed", name)
 		}
+		f := fieldFlow{cfg: cfg, sp: cfg.SP, bp: cfg.BP, escaped: fieldTop}
 		s := f.entry()
 		s.regs[0] = fieldValue{kind: fieldFrame, off: ^uint64(63)}
-		for i := range f.ops {
-			f.step(s, &f.ops[i], 0)
+		for i := range cfg.Ops {
+			f.step(s, &cfg.Ops[i], 0)
 		}
 		s.regs[0] = fieldValue{}
 		s.slots[-24], s.slots[-80] = fieldValue{kind: fieldConst}, fieldValue{kind: fieldConst}
-		f.call(s, &fieldOp{kind: fopCall})
+		f.call(s, &InstEffect{Kind: effCall})
 		if len(s.slots) != 1 || s.slots[-80].kind != fieldConst {
 			t.Errorf("%s: escaped=%d slots=%v", name, f.escaped, s.slots)
 		}
+		cfg.release()
 	}
 }
 

@@ -50,6 +50,7 @@ func FieldSliceCalls(code []byte, pc uint64, arch string, runtimeCalls FieldRunt
 	if f == nil {
 		return nil
 	}
+	defer f.release()
 	f.wanted = wanted
 	if !f.run() {
 		return nil
@@ -71,7 +72,11 @@ func FieldSliceCalls(code []byte, pc uint64, arch string, runtimeCalls FieldRunt
 // The caller must only use this for functions with the register ABI.
 func FieldSliceUses(code []byte, pc uint64, arch string, runtimeCalls FieldRuntime) []FieldSliceUse {
 	f := newFieldFlow(code, pc, arch, runtimeCalls)
-	if f == nil || !f.run() || f.outgoing {
+	if f == nil {
+		return nil
+	}
+	defer f.release()
+	if !f.run() || f.outgoing {
 		return nil
 	}
 	return f.uses()
@@ -95,7 +100,7 @@ func (f *fieldFlow) loop(v fieldValue) (int, fieldLoop, bool) {
 		return 0, l, false
 	}
 	initial := false
-	for _, p := range f.blocks[b].preds {
+	for _, p := range f.cfg.Blocks[b].Preds {
 		if f.blocks[p].out == nil {
 			continue // unreachable
 		}
@@ -126,12 +131,13 @@ func (f *fieldFlow) loop(v fieldValue) (int, fieldLoop, bool) {
 // The header must compare a counter that covers length in steps of one and
 // that moves together with the element pointer.
 func (f *fieldFlow) guard(b int, length fieldValue, steps []bool) (int, bool) {
+	cfgBlock := &f.cfg.Blocks[b]
 	block := &f.blocks[b]
-	op := &f.ops[block.last-1]
-	if op.kind != fopBranch || !block.out.compared || block.taken == block.next || block.taken < 0 || block.next < 0 {
+	op := &f.cfg.Ops[cfgBlock.Last-1]
+	if op.Kind != effBranch || !block.out.compared || cfgBlock.Taken == cfgBlock.Next || cfgBlock.Taken < 0 || cfgBlock.Next < 0 {
 		return 0, false
 	}
-	left, right, cond := block.out.left, block.out.right, op.cond
+	left, right, cond := block.out.left, block.out.right, fieldCond(op.Cond)
 	if left == length || left.kind == fieldConst {
 		left, right = right, left
 		switch cond {
@@ -155,17 +161,17 @@ func (f *fieldFlow) guard(b int, length fieldValue, steps []bool) (int, bool) {
 	case right == zero && count.init == length && count.step == ^uint64(0): // counts down
 		switch cond {
 		case fieldGT, fieldNE:
-			return block.taken, true
+			return cfgBlock.Taken, true
 		case fieldLE, fieldEQ:
-			return block.next, true
+			return cfgBlock.Next, true
 		default:
 		}
 	case right == length && count.init == zero && count.step == 1: // counts up
 		switch cond {
 		case fieldLT, fieldNE:
-			return block.taken, true
+			return cfgBlock.Taken, true
 		case fieldGE, fieldEQ:
-			return block.next, true
+			return cfgBlock.Next, true
 		default:
 		}
 	default:
@@ -175,7 +181,7 @@ func (f *fieldFlow) guard(b int, length fieldValue, steps []bool) (int, bool) {
 
 // dominated reports whether every path to target uses the edge from b to succ.
 func (f *fieldFlow) dominated(target, b, succ int) bool {
-	seen := make([]bool, len(f.blocks))
+	seen := make([]bool, len(f.cfg.Blocks))
 	seen[0] = true
 	work := []int{0}
 	for len(work) > 0 {
@@ -184,7 +190,7 @@ func (f *fieldFlow) dominated(target, b, succ int) bool {
 		if at == target {
 			return false
 		}
-		for _, next := range [2]int{f.blocks[at].taken, f.blocks[at].next} {
+		for _, next := range [2]int{f.cfg.Blocks[at].Taken, f.cfg.Blocks[at].Next} {
 			if next >= 0 && !seen[next] && (at != b || next != succ) {
 				seen[next] = true
 				work = append(work, next)

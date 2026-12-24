@@ -18,7 +18,7 @@ func (s *nativeScan) run(whole bool) []PossibleStr {
 	if len(e.runtimeCalls) != 0 {
 		substrings = s.runtimeReferences()
 	}
-	// Byte-indexed tables and masked arguments need no runtime helper calls.
+	// Byte-indexed tables need no runtime helper calls.
 	s.refs = append(s.refs, scanDomainTables(s.code, s.pc, e.goarch, e.pointerTable)...)
 	arrays := s.arrayReferences(substrings, whole)
 	if e.sliceHeader != nil && e.sliceBacking != nil {
@@ -32,9 +32,6 @@ func (s *nativeScan) directReferences() {
 	s.refs = e.Resolve(e.extractor(s.code, s.pc))
 	if e.raw != nil {
 		s.refs = append(s.refs, JumpReferences(s.code, s.pc, e.goarch, e.raw.ReadAddr, e.resolvePointer)...)
-	}
-	if lookup, ok := ScalarLookup(s.code, s.pc, e.goarch); ok {
-		s.refs = append(s.refs, lookup)
 	}
 	s.refs = append(s.refs, CopyReferences(s.code, s.pc, e.goarch)...)
 }

@@ -86,20 +86,14 @@ func TestExtractor_Extract(t *testing.T) {
 }
 
 func TestExtractSplitFunction(t *testing.T) {
-	leaf, err := hex.DecodeString("25ff010000488d0df40f00008b0481c3")
-	require.NoError(t, err)
 	loop, err := hex.DecodeString("48c7c1f4ffffffeb0348ffc14881f9330100007d154885c97c0d488d1500100000488b1ccaebe2ebe090c3")
 	require.NoError(t, err)
-	frame := []byte{0x55, 0x48, 0x89, 0xe5}
-	parallel := append(frame, boundsX86(t, boundsLEA+"8b1481 488d0d00200000 8b0481", 0, 0x2000-uint64(len(frame)))...)
 	for _, tc := range []struct {
 		name               string
 		code               []byte
 		complete, fragment int
 	}{
-		{"masked argument", leaf, 1, 0},
 		{"loop entries", loop, 1, 0},
-		{"shared argument", parallel, 2, 0},
 		{"local panic guard", boundsX86(t, boundsLEA+"8b0481", 0, 0x2000), 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
