@@ -30,6 +30,9 @@ func (p *Package) MarshalJavaScript() any {
 		"subPackages": subs,
 		"files":       files,
 	}
+	if len(p.ImportedBy) > 0 {
+		result["importedBy"] = lo.Map(p.ImportedBy, func(name string, _ int) any { return name })
+	}
 	if p.MetadataSize > 0 {
 		result["metadata_size"] = p.MetadataSize
 	}

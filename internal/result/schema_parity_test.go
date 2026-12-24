@@ -41,6 +41,7 @@ func fullSchemaFixture() *result.Result {
 		Packages: entity.PackageMap{
 			"main": {
 				Name: "main", Type: entity.PackageTypeMain, Size: 512, MetadataSize: 32,
+				ImportedBy: []string{"main"},
 				Symbols: []*entity.Symbol{
 					{Name: "main.global", Addr: 0x2000, Size: 16, Type: entity.AddrTypeData, Boundary: "declared"},
 					{Name: "main.addrOnly", Addr: 0x2010, Size: 0, Type: entity.AddrTypeData, Boundary: "address"},
