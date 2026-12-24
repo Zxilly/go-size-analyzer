@@ -108,6 +108,9 @@ func (r *sliceReader) prepareSpills() {
 		}
 		s.ops[i] = decode(r.code[op.offset:end])
 		if s.ops[i].kind == sliceStackAddress {
+			if i == 0 && r.arch == "amd64" && stackCheckX86(r.code) {
+				continue
+			}
 			s.limit = min(s.limit, s.ops[i].off)
 		}
 	}
@@ -237,7 +240,7 @@ func sliceStackX86(code []byte) sliceStackOp {
 		return sliceStackOp{kind: sliceStackUnknown}
 	default:
 	}
-	if r, ok := inst.Args[0].(x86asm.Reg); ok && (r == x86asm.RSP || r == x86asm.ESP || r == x86asm.SP) {
+	if r, ok := inst.Args[0].(x86asm.Reg); ok && (r == x86asm.RSP || r == x86asm.ESP || r == x86asm.SP || r == x86asm.SPB) {
 		return sliceStackOp{kind: sliceStackUnknown}
 	}
 	if inst.Args[1] == x86asm.RSP && inst.Args[0] != x86asm.RBP {
@@ -255,6 +258,9 @@ func sliceStackX86(code []byte) sliceStackOp {
 		write := i == 0 || inst.Op == x86asm.XCHG || inst.Op == x86asm.XADD
 		switch {
 		case inst.Op == x86asm.LEA:
+			if mem.Index != 0 || mem.Segment != 0 || mem.Disp < 0 {
+				return sliceStackOp{kind: sliceStackAddress}
+			}
 			op.kind = sliceStackAddress
 		case mem.Index != 0 || mem.Segment != 0 || mem.Disp < 0:
 			if !write {

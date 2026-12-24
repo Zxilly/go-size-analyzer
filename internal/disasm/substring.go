@@ -46,13 +46,19 @@ func SubstringReferences(code []byte, pc uint64, arch string, calls map[uint64]s
 		return nil
 	}
 	var joins []uint64
+	// Slots at or above an address-taken local can be changed by an
+	// indirect store, even when the address was formed before the guard.
+	stackLimit := int64(1 << 30)
 	for _, op := range ops {
+		if op.stack == compressedAddress && !(op.pc == pc && arch == "amd64" && stackCheckX86(code)) {
+			stackLimit = min(stackLimit, op.slot)
+		}
 		if op.kind == substringBranch || op.kind == substringJump {
 			joins = append(joins, op.imm)
 		}
 	}
 	slices.Sort(joins)
-	t := substringTrace{code: code, pc: pc, arch: arch, calls: calls}
+	t := substringTrace{code: code, pc: pc, arch: arch, calls: calls, stackLimit: stackLimit}
 	t.reset()
 	for _, op := range ops {
 		if len(joins) > 0 && joins[0] <= op.pc {
@@ -195,6 +201,7 @@ type substringTrace struct {
 	conditions []substringLinear // operands of ordinary conditional branches
 	claims     []substringClaim
 	slots      []compressedSlot
+	stackLimit int64
 	reloaded   substringLinear // low bound reloaded after a call
 	capacity   uint64
 	extension  substringLinear

@@ -12,18 +12,20 @@ func TestSliceStackX86(t *testing.T) {
 		code []byte
 		want sliceStackOp
 	}{
-		"MOVQ DX, 0xa0(SP)":    {[]byte{0x48, 0x89, 0x94, 0x24, 0xa0, 0, 0, 0}, sliceStackOp{off: 0xa0, size: 8, reg: 2, pair: -1, kind: sliceStackStore}},
-		"MOVQ 0x30(SP), SI":    {[]byte{0x48, 0x8b, 0x74, 0x24, 0x30}, sliceStackOp{off: 0x30, size: 8, reg: 6, pair: -1, kind: sliceStackLoad}},
-		"MOVL DX, 0x10(SP)":    {[]byte{0x89, 0x54, 0x24, 0x10}, sliceStackOp{off: 0x10, size: 4, reg: -1, pair: -1, kind: sliceStackStore}},
-		"MOVUPS X15, 0x10(SP)": {[]byte{0x44, 0x0f, 0x11, 0x7c, 0x24, 0x10}, sliceStackOp{off: 0x10, size: 16, reg: -1, pair: -1, kind: sliceStackStore}},
-		"MOVQ $1, 8(SP)":       {[]byte{0x48, 0xc7, 0x44, 0x24, 8, 1, 0, 0, 0}, sliceStackOp{off: 8, size: 8, reg: -1, pair: -1, kind: sliceStackStore}},
-		"PUSHQ BP":             {[]byte{0x55}, sliceStackOp{kind: sliceStackUnknown}},
-		"SUBQ $32, SP":         {[]byte{0x48, 0x83, 0xec, 0x20}, sliceStackOp{kind: sliceStackUnknown}},
-		"MOVQ SP, BP":          {[]byte{0x48, 0x89, 0xe5}, sliceStackOp{}},
-		"MOVQ SP, AX":          {[]byte{0x48, 0x89, 0xe0}, sliceStackOp{kind: sliceStackAddress}},
-		"MOVB $0, 8(SP)(CX*1)": {[]byte{0xc6, 0x44, 0x0c, 8, 0}, sliceStackOp{kind: sliceStackUnknown}},
-		"CMPQ 8(SP), AX":       {[]byte{0x48, 0x39, 0x44, 0x24, 8}, sliceStackOp{}},
-		"truncated":            {[]byte{0x48}, sliceStackOp{kind: sliceStackUnknown}},
+		"MOVQ DX, 0xa0(SP)":     {[]byte{0x48, 0x89, 0x94, 0x24, 0xa0, 0, 0, 0}, sliceStackOp{off: 0xa0, size: 8, reg: 2, pair: -1, kind: sliceStackStore}},
+		"MOVQ 0x30(SP), SI":     {[]byte{0x48, 0x8b, 0x74, 0x24, 0x30}, sliceStackOp{off: 0x30, size: 8, reg: 6, pair: -1, kind: sliceStackLoad}},
+		"MOVL DX, 0x10(SP)":     {[]byte{0x89, 0x54, 0x24, 0x10}, sliceStackOp{off: 0x10, size: 4, reg: -1, pair: -1, kind: sliceStackStore}},
+		"MOVUPS X15, 0x10(SP)":  {[]byte{0x44, 0x0f, 0x11, 0x7c, 0x24, 0x10}, sliceStackOp{off: 0x10, size: 16, reg: -1, pair: -1, kind: sliceStackStore}},
+		"MOVQ $1, 8(SP)":        {[]byte{0x48, 0xc7, 0x44, 0x24, 8, 1, 0, 0, 0}, sliceStackOp{off: 8, size: 8, reg: -1, pair: -1, kind: sliceStackStore}},
+		"PUSHQ BP":              {[]byte{0x55}, sliceStackOp{kind: sliceStackUnknown}},
+		"SUBQ $32, SP":          {[]byte{0x48, 0x83, 0xec, 0x20}, sliceStackOp{kind: sliceStackUnknown}},
+		"MOVQ SP, BP":           {[]byte{0x48, 0x89, 0xe5}, sliceStackOp{}},
+		"MOVQ SP, AX":           {[]byte{0x48, 0x89, 0xe0}, sliceStackOp{kind: sliceStackAddress}},
+		"LEAQ -8(SP), AX":       {[]byte{0x48, 0x8d, 0x44, 0x24, 0xf8}, sliceStackOp{kind: sliceStackAddress}},
+		"LEAQ 24(SP)(CX*1), AX": {[]byte{0x48, 0x8d, 0x44, 0x0c, 0x18}, sliceStackOp{kind: sliceStackAddress}},
+		"MOVB $0, 8(SP)(CX*1)":  {[]byte{0xc6, 0x44, 0x0c, 8, 0}, sliceStackOp{kind: sliceStackUnknown}},
+		"CMPQ 8(SP), AX":        {[]byte{0x48, 0x39, 0x44, 0x24, 8}, sliceStackOp{}},
+		"truncated":             {[]byte{0x48}, sliceStackOp{kind: sliceStackUnknown}},
 	} {
 		got := sliceStackX86(c.code)
 		if c.want.kind == sliceStackNone || c.want.kind == sliceStackUnknown {

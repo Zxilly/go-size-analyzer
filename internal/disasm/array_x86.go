@@ -6,6 +6,23 @@ import (
 	"golang.org/x/arch/x86/x86asm"
 )
 
+// stackCheckX86 recognizes the Go entry sequence computing the prospective
+// SP in R12, comparing it to g.stackguard0 and branching to morestack.
+// No address in the new frame has been exposed by this check.
+func stackCheckX86(code []byte) bool {
+	var n int
+	switch {
+	case len(code) >= 5 && string(code[:4]) == "\x4c\x8d\x64\x24" && int8(code[4]) < 0:
+		n = 5
+	case len(code) >= 8 && string(code[:4]) == "\x4c\x8d\xa4\x24" && int32(arrayLE.Uint32(code[4:])) < 0:
+		n = 8
+	default:
+		return false
+	}
+	return len(code) >= n+6 && string(code[n:n+4]) == "\x4d\x3b\x66\x10" &&
+		(code[n+4] == 0x76 || code[n+4] == 0x0f && code[n+5] == 0x86)
+}
+
 func arrayCandidateX86(code []byte, pc uint64, calls map[uint64]string) bool {
 	// Reject functions without a matching runtime call before decoding.
 	var hasBounds bool
@@ -66,6 +83,8 @@ func wordGuardX86(code []byte) bool {
 		switch {
 		case rest[0] == 0x81 && rest[1]&0xf8 == 0xf8:
 			rest = rest[4:]
+		case rest[0] == 0x83 && rest[1]&0xf8 == 0xf8:
+			rest = rest[3:]
 		case rest[0] == 0x3d:
 			rest = rest[3:]
 		default:

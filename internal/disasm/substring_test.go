@@ -53,6 +53,27 @@ func (s substringX86) assemble() (code []byte, addr uint64) {
 	return code, addr
 }
 
+func TestCompressedSpillRequiresPrivateSlot(t *testing.T) {
+	s := substringSample()
+	s.middle = []byte{0x48, 0x8d, 0x91, 0xd4, 0xfe, 0xff, 0xff} // DX = CX - 300
+	s.and = append(s.and,
+		0x48, 0x89, 0x54, 0x24, 0x20, // MOVQ DX,32(SP)
+		0xe8, 0, 0, 0, 0, // CALL
+		0x48, 0x8b, 0x54, 0x24, 0x20) // MOVQ 32(SP),DX
+	calls := map[uint64]string{substringHelp: "panicBounds"}
+	code, _ := s.assemble()
+	refs := SubstringReferences(code, substringPC, "amd64", calls)
+	require.Len(t, refs, 1)
+	require.True(t, refs[0].Array)
+	for _, s.before = range [][]byte{
+		{0x48, 0x8d, 0x44, 0x24, 0x20}, // LEAQ 32(SP),AX
+		{0x48, 0x89, 0xe0},             // MOVQ SP,AX
+	} {
+		code, _ = s.assemble()
+		require.Empty(t, SubstringReferences(code, substringPC, "amd64", calls))
+	}
+}
+
 func TestSubstringReferencesX86(t *testing.T) {
 	type sample = substringX86
 	join := func(parts ...[]byte) []byte { return slices.Concat(parts...) }

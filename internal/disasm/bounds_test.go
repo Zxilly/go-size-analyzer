@@ -43,6 +43,9 @@ func TestWordGuard(t *testing.T) {
 	code, err := hex.DecodeString("0fb700663d3205730b488d0d001000000fb60401c3")
 	require.NoError(t, err)
 	require.Equal(t, []PossibleStr{{Addr: 0x1010, Size: 1330, Array: true}}, boundsRefs(code, "amd64"))
+	small, err := hex.DecodeString("0fb7006683f828730b488d0d001000000fb60401c3")
+	require.NoError(t, err)
+	require.Equal(t, []PossibleStr{{Addr: 0x1010, Size: 40, Array: true}}, boundsRefs(small, "amd64"))
 	for name, change := range map[string][2]byte{
 		"signed":           {7, 0x7d},
 		"source changed":   {2, 0x08},
@@ -55,6 +58,15 @@ func TestWordGuard(t *testing.T) {
 		bad[change[0]] = change[1]
 		require.Empty(t, boundsRefs(bad, "amd64"), name)
 	}
+}
+
+func TestBoundsRejectStackPointer(t *testing.T) {
+	var code []byte
+	// ADRP/ADD; CMP SP,#40; B.HS panic; RET; BL panicBounds
+	for _, word := range []uint32{0x90000001, 0x91040021, 0xf100a3ff, 0x54000042, 0xd65f03c0, 0x94000001} {
+		code = binary.LittleEndian.AppendUint32(code, word)
+	}
+	require.Empty(t, ArrayReferences(code, 0x1000, "arm64", map[uint64]string{0x1018: "panicBounds"}))
 }
 
 func TestBoundsX86(t *testing.T) {

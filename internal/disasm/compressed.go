@@ -37,6 +37,7 @@ const (
 	compressedLoad                 // 64-bit dst from the stack slot
 	compressedClobber              // the stack pointer or an unknown slot changes
 	compressedCall                 // registers are lost, spilled values are not
+	compressedAddress              // the address of a stack variable is taken
 )
 
 type compressedSlot struct {
@@ -111,6 +112,10 @@ func (t *substringTrace) stack(op substringOp) bool {
 	}
 	switch op.stack {
 	case compressedStore:
+		if op.slot < 0 || op.slot%8 != 0 || op.slot+8 > t.stackLimit {
+			t.slots = t.slots[:0]
+			return false
+		}
 		src := t.regs[op.src]
 		value := src.array
 		if src.kind == substringNumber && t.checkedLow(src.num) {
@@ -154,6 +159,19 @@ func compressedStackX86(inst *x86asm.Inst, op *substringOp) {
 		op.stack = compressedClobber
 		return
 	}
+	if inst.Args[1] == x86asm.RSP && inst.Args[0] != x86asm.RBP {
+		op.stack, op.slot = compressedAddress, 0
+		return
+	}
+	if inst.Op == x86asm.LEA {
+		if m, ok := inst.Args[1].(x86asm.Mem); ok && m.Base == x86asm.RSP {
+			op.stack, op.slot = compressedAddress, m.Disp
+			if m.Index != 0 || m.Disp < 0 || m.Segment != 0 {
+				op.slot = 0
+			}
+		}
+		return
+	}
 	if m, ok := inst.Args[0].(x86asm.Mem); ok && m.Base == x86asm.RSP {
 		op.stack = compressedClobber
 		if r := x86Register(inst.Args[1]); inst.Op == x86asm.MOV && inst.DataSize == 64 && m.Index == 0 && m.Segment == 0 && r >= 0 {
@@ -171,6 +189,10 @@ func compressedStackARM(ins uint32, in boundsInst, op *substringOp) {
 	switch slot := int64(ins>>10&4095) * 8; {
 	case ins&0x3f80001f == 0x1100001f: // ADD, SUB immediate to SP
 		op.stack = compressedClobber
+	case ins&0xff8003e0 == 0x910003e0: // ADD SP, #offset, Rd
+		op.stack, op.slot = compressedAddress, int64(in.imm)
+	case ins&0x3fe003e0 == 0x0b2003e0: // ADD using SP and an extended register
+		op.stack, op.slot = compressedAddress, 0
 	case ins>>5&31 != 31 || !in.mem:
 	case ins&0xffc00000 == 0xf9000000 && ins&31 != 31:
 		op.stack, op.slot, op.src = compressedStore, slot, uint8(ins&31)+1
