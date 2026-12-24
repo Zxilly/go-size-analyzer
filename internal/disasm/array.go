@@ -9,18 +9,25 @@ import (
 // functions between calls; one large init function must not pin its storage.
 var arrayBuffers opBuffer[arrayOp]
 
-// ArrayReferences finds the arrays read by compiler-generated map literal
-// loops, checked global slice indexing and checked fixed-size array indexing.
-// A Header result identifies a
-// slice variable; its Size is the element stride, pending header validation.
+// ArrayReferences finds static arrays read by compiler-generated loops and
+// indexed loads. A Header result identifies a slice variable whose Size is
+// the element stride, pending header validation.
 // Other results name a statically addressed array and give a byte count.
 func ArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]string) []PossibleStr {
 	return scanArrayReferences(code, pc, arch, calls, nil, nil)
 }
 
 func scanArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]string, e *Extractor, sliced []PossibleStr) []PossibleStr {
-	if len(calls) == 0 || len(code) < 20 || len(code) > 128<<10 || pc+uint64(len(code)) < pc {
+	if len(code) > 128<<10 || pc+uint64(len(code)) < pc {
 		return nil
+	}
+	var refs []PossibleStr
+	// A masked leaf may be shorter than the smallest panic-guarded access.
+	if ref, ok := maskedArray(code, pc, arch); ok {
+		refs = append(refs, ref)
+	}
+	if len(calls) == 0 || len(code) < 20 {
+		return refs
 	}
 	// Only decode candidate functions. Most do not have a global slice
 	// load or a loop that calls mapassign.
@@ -28,12 +35,12 @@ func scanArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]s
 	switch arch {
 	case "amd64":
 		if !arrayCandidateX86(code, pc, calls) {
-			return nil
+			return refs
 		}
 		decode = arrayDecodeX86
 	case "arm64":
 		if !arrayCandidateARM(code, pc, calls) {
-			return nil
+			return refs
 		}
 		decode = arrayDecodeARM
 	default:
@@ -41,7 +48,6 @@ func scanArrayReferences(code []byte, pc uint64, arch string, calls map[uint64]s
 	}
 	buf := arrayBuffers.get()
 	ops := decode(reserveOps(*buf, code), code, pc)
-	var refs []PossibleStr
 	joined := false
 	for i, op := range ops {
 		switch op.kind {
