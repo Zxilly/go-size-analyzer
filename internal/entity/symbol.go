@@ -12,9 +12,9 @@ type Symbol struct {
 	Size uint64   `json:"size"`
 	Type AddrType `json:"type"`
 
-	// Provenance is carried into the address ledger, not the display symbol.
+	// Reports distinguish address-only placeholders from measured ranges.
 	Role     string `json:"-"`
-	Boundary string `json:"-"`
+	Boundary string `json:"boundary,omitempty"`
 }
 
 func NewSymbol(name string, addr, size uint64, typ AddrType) *Symbol {

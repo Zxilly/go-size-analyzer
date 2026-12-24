@@ -10,6 +10,7 @@ import (
 func TestFunctionReferenceSummaryUsesPhysicalUnion(t *testing.T) {
 	fn := &Function{CodeSize: 32}
 	fn.Init()
+	fn.MarkReferencesScanned(true)
 	fn.disasm.Insert(&Addr{AddrPos: &AddrPos{Addr: 100, Size: 20}, Role: AddrRoleReference, SourceType: AddrSourceStaticRead, Boundary: "instruction"})
 	fn.disasm.Insert(&Addr{AddrPos: &AddrPos{Addr: 110, Size: 20}, Role: AddrRoleReference, SourceType: AddrSourceDisasm, Boundary: "heuristic"})
 	fn.disasm.Insert(&Addr{AddrPos: &AddrPos{Addr: 200, Size: 20}, Role: AddrRoleDefinition})
@@ -36,6 +37,23 @@ func TestFunctionReferenceSummaryUsesPhysicalUnion(t *testing.T) {
 	fn.Wasm = true
 	fn.SetReferenceSummary(sections, true, true)
 	require.Nil(t, fn.ReferencedBytes, "native mapping must not fabricate wasm reference totals")
+}
+
+func TestReferenceScanStatus(t *testing.T) {
+	fn := &Function{}
+	require.False(t, fn.HasReferenceScanStatus())
+	require.False(t, fn.ReferencesScanned())
+	fn.MarkReferencesScanned(true)
+	require.True(t, fn.HasReferenceScanStatus())
+	require.True(t, fn.ReferencesScanned())
+	fn.SetReferenceSummary(nil, true, true)
+	require.NotNil(t, fn.ReferencedBytes)
+	require.Zero(t, *fn.ReferencedBytes)
+	fn.MarkReferencesScanned(false)
+	require.True(t, fn.HasReferenceScanStatus())
+	require.False(t, fn.ReferencesScanned())
+	fn.SetReferenceSummary(nil, true, true)
+	require.Nil(t, fn.ReferencedBytes)
 }
 
 func TestFunctionReferenceEvidenceBoundedDeterministicAndDeduplicated(t *testing.T) {

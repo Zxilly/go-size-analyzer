@@ -9,10 +9,8 @@ import (
 	"slices"
 
 	"github.com/Zxilly/go-size-analyzer/internal/entity"
-	"github.com/Zxilly/go-size-analyzer/internal/knowninfo"
 	"github.com/Zxilly/go-size-analyzer/internal/result"
 	"github.com/Zxilly/go-size-analyzer/internal/utils"
-	"github.com/Zxilly/go-size-analyzer/internal/wrapper"
 )
 
 // Accounting reads the finalized package tree. It must not use discovery
@@ -41,13 +39,7 @@ func (p *pipeline) buildResult(name string, reader io.ReaderAt) (*result.Result,
 	if k.BuildInfo != nil {
 		buildInfo = k.BuildInfo.ModInfo
 	}
-	referencesAvailable := p.wasm == nil && slices.Contains(p.analyzers, entity.AnalyzerDisasm)
-	_ = k.Deps.Trie.Walk(func(_ string, pkg *entity.Package) error {
-		for fn := range pkg.Functions {
-			fn.SetReferenceSummary(sections, p.options.CoverageDetails, referencesAvailable)
-		}
-		return nil
-	})
+	p.setReferenceSummaries(sections)
 	return &result.Result{
 		BuildInfo: buildInfo,
 		Coverage:  coverage,
@@ -57,6 +49,24 @@ func (p *pipeline) buildResult(name string, reader io.ReaderAt) (*result.Result,
 		Sections:  sections,
 		Analyzers: p.analyzers,
 	}, nil
+}
+
+func (p *pipeline) setReferenceSummaries(sections []*entity.Section) {
+	available := p.wasm == nil && slices.Contains(p.analyzers, entity.AnalyzerDisasm)
+	// Older analyzers report availability only for the binary. Once any scan
+	// is recorded, functions without a status were skipped.
+	perFunction := false
+	if available {
+		for fn := range p.info.Deps.Functions {
+			if fn.HasReferenceScanStatus() {
+				perFunction = true
+				break
+			}
+		}
+	}
+	for fn := range p.info.Deps.Functions {
+		fn.SetReferenceSummary(sections, p.options.CoverageDetails, available && (!perFunction || fn.ReferencesScanned()))
+	}
 }
 
 func (p *pipeline) addCoverageNotes(coverage *entity.FileCoverage, sections []*entity.Section) {
@@ -82,42 +92,21 @@ func (p *pipeline) addCoverageNotes(coverage *entity.FileCoverage, sections []*e
 	}
 }
 
-// Native file coverage uses section mappings directly. Wasm needs a union
-// of the actual file ranges of functions and mapped data segments.
+// Native and Wasm package sizes and section KnownSize are computed from the
+// physical file ledger in BuildFileCoverage; Wasm still needs each function's
+// mapped pclntab byte count for Function.PclnBytes.
 func (p *pipeline) sections() ([]*entity.Section, error) {
 	k := p.info
+	if err := k.ValidateNativeCoverage(); err != nil {
+		return nil, err
+	}
 	if p.wasm == nil {
-		if err := k.ValidateNativeCoverage(); err != nil {
-			return nil, err
-		}
 		return utils.Collect(maps.Values(k.Sects.Sections)), nil
 	}
 
-	if err := k.CalculatePackageSize(); err != nil {
-		return nil, err
+	for fn := range k.Deps.Functions {
+		size := p.wasm.FileDataIntervals(fn.PclnRanges)
+		fn.PclnFileSize = &size
 	}
-
-	codeSectUsed := wasmCodeSectUsed(k, p.wasm)
-	if err := k.CollectCoverage(); err != nil {
-		return nil, err
-	}
-	dataSpace := make(entity.AddrSpace, len(k.Coverage))
-	for _, part := range k.Coverage {
-		dataSpace.Insert(&entity.Addr{AddrPos: part.Pos})
-	}
-	dataSectUsed := p.wasm.ComputeDataSectUsed(dataSpace)
-	return p.wasm.GetSections(codeSectUsed, dataSectUsed), nil
-}
-
-func wasmCodeSectUsed(k *knowninfo.KnownInfo, w *wrapper.WasmWrapper) uint64 {
-	var ranges []entity.FileRange
-	_ = k.Deps.Trie.Walk(func(_ string, pkg *entity.Package) error {
-		for f := range pkg.Functions {
-			if r, ok := w.FunctionFileRange(f.Addr, k.VersionFlag.Meq125); ok {
-				ranges = append(ranges, r)
-			}
-		}
-		return nil
-	})
-	return entity.UnionFileSize(ranges)
+	return p.wasm.GetSections(0, 0), nil
 }

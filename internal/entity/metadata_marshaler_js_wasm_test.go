@@ -20,6 +20,8 @@ func TestMetadataMarshalJavaScriptOptionalNumbers(t *testing.T) {
 		{"nonzero package metadata", &entity.Package{MetadataSize: 64}},
 		{"legacy coverage", &entity.FileCoverage{}},
 		{"current coverage", &entity.FileCoverage{Version: 2}},
+		{"sized symbol", &entity.Symbol{Size: 8}},
+		{"address-only symbol", &entity.Symbol{Boundary: "address"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			native, err := json.Marshal(tc.value)

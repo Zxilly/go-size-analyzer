@@ -17,6 +17,11 @@ import (
 
 type PackageMap map[string]*Package
 
+type symbolIdentity struct {
+	name string
+	typ  AddrType
+}
+
 type PackageType = string
 
 const (
@@ -51,6 +56,7 @@ type Package struct {
 	loaded bool // mean it comes from gore
 
 	symbolAddrSpace AddrSpace
+	symbolSized     map[symbolIdentity]bool // populated only for packages with address-only symbols
 	coverageGetter  func() (AddrCoverage, error)
 }
 
@@ -140,12 +146,14 @@ func (p *Package) addFunction(path string, fn *Function) {
 }
 
 func (p *Package) AddFuncIfNotExists(path string, fn *Function) bool {
-	if _, ok := p.funcsCache[fn.Addr]; !ok {
-		p.addFunction(path, fn)
-		p.funcsCache[fn.Addr] = fn
-		return true
+	if existing, ok := p.funcsCache[fn.Addr]; ok {
+		if len(fn.Ranges) > 0 {
+			existing.MergeCodeRanges(fn.Ranges)
+		}
+		return false
 	}
-	return false
+	p.addFunction(path, fn)
+	return true
 }
 
 // GetFunction finds a function registered during analysis without replacing
@@ -279,7 +287,7 @@ func (p *Package) OwnAddresses(yield func(*Addr) bool) {
 			var count int
 			for f := range p.Functions {
 				count += len(f.PclnRanges)
-				if !f.Wasm && len(f.codeEvidence) == 0 {
+				if !f.Wasm && !f.textEvidenceChecked && len(f.codeEvidence) == 0 {
 					count += max(1, len(f.Ranges))
 				}
 			}
@@ -346,7 +354,7 @@ func (p *Package) visitOwnAddresses(stored func(*Addr) bool, synthetic func(Addr
 			}
 		}
 		if !fn.Wasm {
-			if len(fn.codeEvidence) > 0 {
+			if fn.textEvidenceChecked || len(fn.codeEvidence) > 0 {
 				for addr := range fn.codeEvidence.All {
 					if !stored(addr) {
 						return
@@ -375,7 +383,29 @@ func (p *Package) AddSymbol(symbol *Symbol, ap *Addr) {
 	// no need to check the section type as it has been checked before
 	p.symbolAddrSpace.Insert(ap)
 
-	// then, add to the symbol list
+	// Keep all evidence above, but prefer a measured declaration for display.
+	key := symbolIdentity{symbol.Name, symbol.Type}
+	if symbol.Size == 0 && symbol.Boundary == "address" {
+		if p.symbolSized == nil {
+			p.symbolSized = make(map[symbolIdentity]bool)
+			for _, s := range p.Symbols {
+				if s.Size > 0 {
+					p.symbolSized[symbolIdentity{s.Name, s.Type}] = true
+				}
+			}
+		}
+		if p.symbolSized[key] {
+			return
+		}
+		p.symbolSized[key] = false
+	} else if symbol.Size > 0 && p.symbolSized != nil {
+		if sized, found := p.symbolSized[key]; found && !sized {
+			p.Symbols = slices.DeleteFunc(p.Symbols, func(s *Symbol) bool {
+				return s.Size == 0 && s.Boundary == "address" && s.Name == symbol.Name && s.Type == symbol.Type
+			})
+		}
+		p.symbolSized[key] = true
+	}
 	p.Symbols = append(p.Symbols, symbol)
 }
 
@@ -398,6 +428,7 @@ func (p *Package) SymbolAddresses(yield func(*Addr) bool) {
 func (p *Package) ClearCache() {
 	p.filesCache = nil
 	p.funcsCache = nil
+	p.symbolSized = nil
 }
 
 // FuncCount returns the number of functions in this package

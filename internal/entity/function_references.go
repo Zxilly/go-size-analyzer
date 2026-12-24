@@ -17,6 +17,18 @@ type FunctionEvidence struct {
 
 const functionEvidenceLimit = 8
 
+// MarkReferencesScanned records whether all code regions were scanned.
+func (f *Function) MarkReferencesScanned(complete bool) {
+	f.referenceScanKnown = true
+	f.referencesScanned = complete
+}
+
+// HasReferenceScanStatus distinguishes a partial scan from an unreported scan.
+func (f *Function) HasReferenceScanStatus() bool { return f.referenceScanKnown }
+
+// ReferencesScanned reports whether the function has a complete reference scan.
+func (f *Function) ReferencesScanned() bool { return f.referenceScanKnown && f.referencesScanned }
+
 // InstructionReferences visits the function's instruction evidence in
 // address order, without sorting a package's symbols or code ranges.
 func (f *Function) InstructionReferences(yield func(*Addr) bool) {
@@ -53,7 +65,7 @@ func (f *Function) RecordInlineReference(pkg *Package, addr, size uint64) {
 // Size: references may overlap definitions and references from other functions.
 func (f *Function) SetReferenceSummary(sections []*Section, details, available bool) {
 	f.ReferencedBytes, f.ReferenceEvidence, f.ReferenceEvidenceCount = nil, nil, 0
-	if !available || f.Wasm {
+	if !available || f.Wasm || (f.referenceScanKnown && !f.referencesScanned) {
 		return
 	}
 	var ranges []FileRange
