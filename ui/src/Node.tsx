@@ -1,6 +1,5 @@
 import * as React from "react";
 import { useMemo, useRef } from "react";
-import { PADDING, TOP_PADDING } from "./tool/const.ts";
 import { getScale } from "./tool/measureText.ts";
 
 export interface NodeProps {
@@ -13,6 +12,7 @@ export interface NodeProps {
   y0: number;
   y1: number;
   hasChildren: boolean;
+  headerHeight?: number;
 
   backgroundColor: string;
   fontColor: string;
@@ -44,6 +44,7 @@ export const Node: React.FC<NodeProps> = React.memo((
     y0,
     y1,
     hasChildren,
+    headerHeight,
 
     backgroundColor,
     fontColor,
@@ -55,24 +56,21 @@ export const Node: React.FC<NodeProps> = React.memo((
   const height = y1 - y0;
 
   const renderAttr = useMemo<RenderAttributes>(() => {
-    const [display, scale] = getScale(title, width, height, hasChildren);
-    if (hasChildren) {
-      return {
-        x: width / 2 / scale,
-        y: Math.min(TOP_PADDING + PADDING, height) / 2 / scale,
-        display,
-        scale,
-      };
-    }
-    else {
-      return {
-        x: width / 2 / scale,
-        y: height / 2 / scale,
-        display,
-        scale,
-      };
-    }
-  }, [title, width, height, hasChildren]);
+    const labelHeight = headerHeight ?? height;
+    const [display, scale] = getScale(title, width, labelHeight, hasChildren);
+    return {
+      x: width / 2 / scale,
+      y: labelHeight / 2 / scale,
+      display,
+      scale,
+    };
+  }, [
+    title,
+    width,
+    height,
+    headerHeight,
+    hasChildren,
+  ]);
 
   return (
     <g

@@ -26,7 +26,7 @@ exports[`treeMap > render snapshot 1`] = `
           font-size="0.8em"
           text-anchor="middle"
           x="512"
-          y="10.5"
+          y="10"
         >
           bin-linux-1.21-amd64
         </text>
@@ -74,7 +74,7 @@ exports[`treeMap > render snapshot 1`] = `
           text-anchor="middle"
           transform="scale(0.58)"
           x="89.44444444444444"
-          y="18.060897435897434"
+          y="17.2008547008547"
         >
           Generated Packages Size
         </text>
@@ -96,7 +96,7 @@ exports[`treeMap > render snapshot 1`] = `
           text-anchor="middle"
           transform="scale(0.74)"
           x="70"
-          y="14.134615384615383"
+          y="13.461538461538462"
         >
           Main Packages Size
         </text>
@@ -118,7 +118,7 @@ exports[`treeMap > render snapshot 1`] = `
           text-anchor="middle"
           transform="scale(0.67)"
           x="77.77777777777777"
-          y="15.705128205128204"
+          y="14.957264957264957"
         >
           Linker Metadata Size
         </text>
@@ -139,7 +139,7 @@ exports[`treeMap > render snapshot 1`] = `
           font-size="0.8em"
           text-anchor="middle"
           x="215.5"
-          y="10.5"
+          y="10"
         >
           Unknown Sections Size
         </text>
@@ -160,7 +160,7 @@ exports[`treeMap > render snapshot 1`] = `
           font-size="0.8em"
           text-anchor="middle"
           x="215.5"
-          y="10.5"
+          y="10"
         >
           Debug Sections Size
         </text>
@@ -181,7 +181,7 @@ exports[`treeMap > render snapshot 1`] = `
           font-size="0.8em"
           text-anchor="middle"
           x="243.5"
-          y="10.5"
+          y="10"
         >
           Std Packages Size
         </text>
@@ -217,7 +217,7 @@ exports[`treeMap > render snapshot 1`] = `
           font-size="0.8em"
           text-anchor="middle"
           x="52"
-          y="10.5"
+          y="10"
         >
           main
         </text>
@@ -481,7 +481,7 @@ exports[`treeMap > render snapshot 1`] = `
           text-anchor="middle"
           transform="scale(0.66)"
           x="27.222222222222225"
-          y="15.879629629629632"
+          y="18.14814814814815"
         >
           unicode
         </text>
@@ -503,7 +503,7 @@ exports[`treeMap > render snapshot 1`] = `
           text-anchor="middle"
           transform="scale(0.65)"
           x="42.77777777777778"
-          y="16.041666666666668"
+          y="18.333333333333332"
         >
           reflectlite
         </text>
@@ -523,8 +523,9 @@ exports[`treeMap > render snapshot 1`] = `
           fill="#000"
           font-size="0.8em"
           text-anchor="middle"
-          x="28.5"
-          y="10.5"
+          transform="scale(1.02)"
+          x="27.853784901397752"
+          y="11.727909432167474"
         >
           strconv
         </text>
@@ -546,7 +547,7 @@ exports[`treeMap > render snapshot 1`] = `
           text-anchor="middle"
           transform="scale(0.74)"
           x="46.666666666666664"
-          y="14.202898550724637"
+          y="16.231884057971012"
         >
           internal/cpu
         </text>
@@ -568,7 +569,7 @@ exports[`treeMap > render snapshot 1`] = `
           text-anchor="middle"
           transform="scale(0.93)"
           x="46.666666666666664"
-          y="11.264367816091953"
+          y="12.873563218390805"
         >
           internal/abi
         </text>
@@ -588,8 +589,9 @@ exports[`treeMap > render snapshot 1`] = `
           fill="#000"
           font-size="0.8em"
           text-anchor="middle"
-          x="55.5"
-          y="10.5"
+          transform="scale(1.30)"
+          x="42.72391992003231"
+          y="9.237604307034012"
         >
           io
         </text>
@@ -611,7 +613,7 @@ exports[`treeMap > render snapshot 1`] = `
           text-anchor="middle"
           transform="scale(0.72)"
           x="19.444444444444446"
-          y="14.583333333333334"
+          y="13.88888888888889"
         >
           embed
         </text>
@@ -633,7 +635,7 @@ exports[`treeMap > render snapshot 1`] = `
           text-anchor="middle"
           transform="scale(1.00)"
           x="15.555555555555554"
-          y="10.53763440860215"
+          y="10.035842293906809"
         >
           sync
         </text>
@@ -655,7 +657,7 @@ exports[`treeMap > render snapshot 1`] = `
           text-anchor="middle"
           transform="scale(0.79)"
           x="27.22222222222222"
-          y="13.294573643410851"
+          y="12.661498708010335"
         >
           syscall
         </text>
@@ -676,7 +678,7 @@ exports[`treeMap > render snapshot 1`] = `
           font-size="0.8em"
           text-anchor="middle"
           x="42.5"
-          y="10.5"
+          y="10"
         >
           reflect
         </text>
@@ -697,7 +699,7 @@ exports[`treeMap > render snapshot 1`] = `
           font-size="0.8em"
           text-anchor="middle"
           x="148"
-          y="10.5"
+          y="10"
         >
           time
         </text>
@@ -718,7 +720,7 @@ exports[`treeMap > render snapshot 1`] = `
           font-size="0.8em"
           text-anchor="middle"
           x="243.5"
-          y="10.5"
+          y="10"
         >
           runtime
         </text>
@@ -1975,7 +1977,7 @@ exports[`treeMap > render snapshot 1`] = `
           font-size="0.8em"
           text-anchor="middle"
           x="28.5"
-          y="10.5"
+          y="10"
         >
           atomic
         </text>

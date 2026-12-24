@@ -1,8 +1,9 @@
+import type { Package } from "./schema/schema.ts";
 import { fireEvent, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { getTestResult } from "./test/testhelper.ts";
-import { createEntry } from "./tool/entry.ts";
+import { ContainerImpl, createEntry, DisasmImpl, PackageImpl } from "./tool/entry.ts";
 import TreeMap from "./TreeMap.tsx";
 
 function getTestEntry() {
@@ -82,4 +83,86 @@ describe("treeMap", () => {
     const tooltip = document.querySelector(".tooltip");
     expect(tooltip).not.toBeNull();
   });
+});
+
+function labelMetrics(text: Element) {
+  const scale = Number(text.getAttribute("transform")?.match(/scale\((.*)\)/)?.[1] ?? 1);
+  const center = Number(text.getAttribute("y")) * scale;
+  const height = Number(text.parentElement!.querySelector("rect")!.getAttribute("height"));
+  return { scale, center, height };
+}
+
+it("centers labels on unexpanded files, empty containers and containers with only culled children", () => {
+  const pkg = new PackageImpl({
+    name: "pkg",
+    size: 100,
+    type: "main",
+    subPackages: {},
+    symbols: [],
+    files: [
+      {
+        file_path: "source.go",
+        functions: [
+          { name: "Read", code_size: 100, addr: 1 },
+        ],
+      },
+    ],
+  });
+  const view = render(<TreeMap entry={pkg} />);
+  expect(view.queryByText("Read")).not.toBeInTheDocument();
+  const file = labelMetrics(view.getByText("source.go"));
+  expect(Math.abs(file.center - file.height / 2)).toBeLessThan(1);
+
+  for (const children of [
+    [],
+    [
+      new DisasmImpl("tiny", 1),
+    ],
+  ]) {
+    const container = new ContainerImpl("Group", "group", 1_000_000, children);
+    view.rerender(<TreeMap entry={container} />);
+    expect(view.container.querySelectorAll(".node")).toHaveLength(1);
+    const group = labelMetrics(view.getByText("Group"));
+    expect(Math.abs(group.center - group.height / 2)).toBeLessThan(1);
+  }
+});
+
+it.each([25, 60])("fits or hides compressed headers along a %i-level selection", (depth) => {
+  let pkg: Package = {
+    name: "leaf",
+    type: "main",
+    files: [],
+    symbols: [],
+    subPackages: {},
+    size: 0,
+  };
+  for (let index = 1; index < depth; index++) {
+    pkg = {
+      ...pkg,
+      name: `p${index}`,
+      subPackages: { child: pkg },
+    };
+  }
+  const entry = new PackageImpl(pkg);
+  window.location.hash = Array.from({ length: depth }, (_, index) => index === depth - 1
+    ? "#leaf"
+    : `#p${depth - index - 1}`).join("");
+  const view = render(<TreeMap entry={entry} />);
+  const nodes = view.container.querySelectorAll(".node");
+  expect(nodes).toHaveLength(depth);
+  const top = (node: Element) => Number(node.getAttribute("transform")!.match(/,(\d+)\)/)![1]);
+  for (let index = 0; index < depth - 1; index++) {
+    const strip = top(nodes[index + 1]) - top(nodes[index]);
+    const text = nodes[index].querySelector("text");
+    if (depth === 60) {
+      expect(text).toBeNull();
+      continue;
+    }
+    expect(text).not.toBeNull();
+    const { scale, center } = labelMetrics(text!);
+    expect(center).toBeCloseTo(strip / 2, 1);
+    expect(center - 6.4 * scale).toBeGreaterThanOrEqual(0);
+    expect(center + 6.4 * scale).toBeLessThanOrEqual(strip);
+  }
+  expect(view.getByText("leaf")).toBeInTheDocument();
 });

@@ -10,11 +10,18 @@ interface FunctionDetailsProps {
 export function FunctionDetails({ entry, onClose }: FunctionDetailsProps) {
   const fn = entry.getData();
   const evidence = fn.reference_evidence ?? [];
+  // Multiple records can describe the same file offset, even with identical fields.
+  const offsets = new Map<number, number>();
+  const rows = evidence.map((item) => {
+    const occurrence = offsets.get(item.offset) ?? 0;
+    offsets.set(item.offset, occurrence + 1);
+    return { item, key: `${item.offset}:${occurrence}` };
+  });
   const total = fn.reference_evidence_count ?? evidence.length;
   return (
     <section className="function-details" aria-label="Function details">
       <button type="button" className="function-details-back" onClick={onClose}>Back to file</button>
-      <h2>{fn.full_name ?? entry.getName()}</h2>
+      <h2>{entry.getName()}</h2>
       <p className="function-details-path">{entry.filePath}</p>
       <dl>
         <div>
@@ -54,8 +61,8 @@ export function FunctionDetails({ entry, onClose }: FunctionDetailsProps) {
                     </tr>
                   </thead>
                   <tbody>
-                    {evidence.map(item => (
-                      <tr key={`${item.offset}:${item.size}:${item.section}:${item.source}:${item.role}:${item.boundary}`}>
+                    {rows.map(({ item, key }) => (
+                      <tr key={key}>
                         <td>
                           <code>{`0x${item.offset.toString(16)}–0x${(item.offset + item.size).toString(16)}`}</code>
                           <small>{formatBytes(item.size)}</small>

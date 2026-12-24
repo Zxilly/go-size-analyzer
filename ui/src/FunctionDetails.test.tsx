@@ -45,6 +45,31 @@ describe("function details", () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
+  it("uses the receiver fallback consistently when full_name is empty", () => {
+    const entry = new FunctionImpl({ ...fn, full_name: "", receiver: "Reader" }, "source.go");
+    const view = render(<FunctionDetails entry={entry} onClose={vi.fn()} />);
+    expect(view.getByRole("heading", { name: "Reader.Read" })).toBeInTheDocument();
+    expect(entry.toString()).toMatch(/Function:\s+Reader\.Read/);
+    expect(entry.getURLSafeName()).toBe("Reader.Read%401000");
+  });
+
+  it("renders identical evidence rows without duplicate key warnings", () => {
+    const error = vi.spyOn(console, "error");
+    try {
+      const record = fn.reference_evidence![0];
+      const entry = new FunctionImpl({
+        ...fn,
+        reference_evidence: [record, record],
+      }, "source.go");
+      const view = render(<FunctionDetails entry={entry} onClose={vi.fn()} />);
+      expect(view.getAllByText("static_read")).toHaveLength(2);
+      expect(error).not.toHaveBeenCalled();
+    }
+    finally {
+      error.mockRestore();
+    }
+  });
+
   it.each([
     [undefined, "Reference analysis is unavailable in this report."],
     [0, "No referenced file bytes were identified."],

@@ -1,5 +1,4 @@
 import { layoutWithLines, prepareWithSegments } from "@chenglou/pretext";
-import { PADDING, TOP_PADDING } from "./const.ts";
 
 const FONT_SIZE_PX = 12.8; // 0.8em * 16px base
 const FONT_STRING = `${FONT_SIZE_PX}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif`;
@@ -51,25 +50,18 @@ function getScaleInternal(
 
   const [textWidth, textHeight] = measureText(title);
 
-  let scale: number;
+  // For a parent, height is the visible header strip above its children.
+  let scale = Math.min(
+    (width * 0.9) / textWidth,
+    (height * 0.9) / textHeight,
+  );
   if (hasChildren) {
-    scale = Math.min(
-      (width * 0.9) / textWidth,
-      Math.min(height, TOP_PADDING + PADDING) / textHeight,
-    );
     scale = Math.min(1, scale);
   }
-  else {
-    scale = Math.min(
-      (width * 0.9) / textWidth,
-      (height * 0.9) / textHeight,
-    );
-    if (scale > 1) {
-      scale = Math.sqrt(scale);
-    }
-    if (scale === Infinity) {
-      scale = 1;
-    }
+  else if (scale > 1) {
+    scale = Number.isFinite(scale)
+      ? Math.sqrt(scale)
+      : 1;
   }
 
   if (scale < 0.7 && fallback) {

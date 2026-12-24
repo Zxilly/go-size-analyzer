@@ -7,8 +7,9 @@ import { FunctionDetails } from "./FunctionDetails.tsx";
 import { ItemBrowser } from "./ItemBrowser.tsx";
 import { Node } from "./Node.tsx";
 import createRainbowColor from "./tool/color.ts";
-import { FileImpl, FunctionImpl } from "./tool/entry.ts";
-import { buildViewportHierarchy, pathFromHash } from "./tool/viewport.ts";
+import { TOP_PADDING } from "./tool/const.ts";
+import { FunctionImpl } from "./tool/entry.ts";
+import { buildViewportHierarchy, hashFromPath, pathFromHash } from "./tool/viewport.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import "./style.scss";
 
@@ -36,7 +37,7 @@ function TreeMapView({ entry }: TreeMapProps) {
 
   useEffect(() => {
     const path = selection
-      ? `#${selection.map(item => item.getURLSafeName()).join("#")}`
+      ? hashFromPath(selection)
       : "";
     if (location.hash !== path) {
       history.replaceState(null, "", path || `${location.pathname}${location.search}`);
@@ -83,9 +84,6 @@ function TreeMapView({ entry }: TreeMapProps) {
                 return null;
               }
               const { backgroundColor, fontColor } = getModuleColor(node);
-              const type = node.data.getType();
-              const expandable = type === "package" || type === "container" || type === "result"
-                || (node.data instanceof FileImpl && node.data.hasFunctions());
               return (
                 <Node
                   key={node.data.getID()}
@@ -98,7 +96,8 @@ function TreeMapView({ entry }: TreeMapProps) {
                   y1={node.y1}
                   backgroundColor={backgroundColor}
                   fontColor={fontColor}
-                  hasChildren={expandable}
+                  hasChildren={Boolean(node.children?.length)}
+                  headerHeight={node.children?.reduce((top, child) => Math.min(top, child.y0 - node.y0), TOP_PADDING)}
                 />
               );
             })}

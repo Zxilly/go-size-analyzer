@@ -45,7 +45,7 @@ export class BaseImpl {
   }
 
   getURLSafeName(): string {
-    return this.getName();
+    return encodeURIComponent(this.getName());
   }
 }
 
@@ -169,13 +169,13 @@ export class FunctionImpl extends BaseImpl implements EntryLike<"function"> {
   }
 
   override getURLSafeName(): string {
-    return encodeURIComponent(`${this.data.full_name ?? this.getName()}@${this.data.addr.toString(16)}`);
+    return encodeURIComponent(`${this.getName()}@${this.data.addr.toString(16)}`);
   }
 
   getSize(): number { return this.data.code_size + functionPclnBytes(this.data); }
   toString(): string {
     const align = new Aligner()
-      .add("Function:", this.data.full_name ?? this.getName())
+      .add("Function:", this.getName())
       .add("File:", this.filePath)
       .add("Code:", formatBytes(this.data.code_size))
       .add("Pcln metadata:", formatBytes(functionPclnBytes(this.data)))
@@ -347,7 +347,7 @@ export class ContainerImpl extends BaseImpl implements EntryLike<"container"> {
   }
 
   override getURLSafeName(): string {
-    return this.shortName;
+    return encodeURIComponent(this.shortName);
   }
 
   getChildren(): EntryChildren["container"] {
