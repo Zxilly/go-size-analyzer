@@ -144,25 +144,6 @@ func Analyze(name string, reader io.ReaderAt, size uint64, options Options) (*re
 	}, nil
 }
 
-// runOptionalAnalyzer runs fn and appends tag to analyzers on success.
-// If fn returns ErrNoGoVersionFound the error is logged and skipped.
-func runOptionalAnalyzer(
-	fn func() error,
-	tag entity.Analyzer,
-	analyzers *[]entity.Analyzer,
-	warnMsg string,
-) error {
-	if err := fn(); err != nil {
-		if errors.Is(err, gore.ErrNoGoVersionFound) {
-			slog.Warn(warnMsg, "err", err)
-			return nil
-		}
-		return err
-	}
-	*analyzers = append(*analyzers, tag)
-	return nil
-}
-
 func analyzeWasm(k *knowninfo.KnownInfo, options Options) ([]*entity.Section, []entity.Analyzer, error) {
 	wasmWrapper, ok := k.Wrapper.(*wrapper.WasmWrapper)
 	if !ok {
@@ -175,24 +156,15 @@ func analyzeWasm(k *knowninfo.KnownInfo, options Options) ([]*entity.Section, []
 
 	analyzers := []entity.Analyzer{entity.AnalyzerPclntab}
 
-	if err := runOptionalAnalyzer(k.AnalyzeTypes, entity.AnalyzerTyp, &analyzers, "Type analysis skipped: Go version not available in binary"); err != nil {
-		return nil, nil, err
-	}
-	if err := runOptionalAnalyzer(k.AnalyzePclntabMeta, entity.AnalyzerPclntabMeta, &analyzers, "Pclntab meta analysis skipped: Go version not available in binary"); err != nil {
+	if err := runMetadataPasses(k, &analyzers); err != nil {
 		return nil, nil, err
 	}
 
-	// All analyzers done; materialize the package tree.
 	if !options.SkipDisasm {
 		k.AnalyzeWasmStrings()
 		analyzers = append(analyzers, entity.AnalyzerDisasm)
 	}
-	k.AnalyzeInterfaceReferences()
-	k.AnalyzeRuntimeRecords()
-	k.AnalyzeEmbed()
-	k.Deps.FinishLoad(options.Imports)
-	utils.WaitDebugger("All analyzers and deps done")
-	k.Deps.ClearCaches()
+	finishAttribution(k, options.Imports)
 
 	if err := k.CalculatePackageSize(); err != nil {
 		return nil, nil, err
@@ -246,10 +218,7 @@ func analyzeNative(k *knowninfo.KnownInfo, options Options) ([]*entity.Section, 
 	}
 	utils.WaitDebugger("Symbol done")
 
-	if err := runOptionalAnalyzer(k.AnalyzeTypes, entity.AnalyzerTyp, &analyzers, "Type analysis skipped: Go version not available in binary"); err != nil {
-		return nil, nil, err
-	}
-	if err := runOptionalAnalyzer(k.AnalyzePclntabMeta, entity.AnalyzerPclntabMeta, &analyzers, "Pclntab meta analysis skipped: Go version not available in binary"); err != nil {
+	if err := runMetadataPasses(k, &analyzers); err != nil {
 		return nil, nil, err
 	}
 
@@ -272,14 +241,7 @@ func analyzeNative(k *knowninfo.KnownInfo, options Options) ([]*entity.Section, 
 		}
 	}
 
-	// DWARF, symbol, type, pclntab-meta, and disasm analyzers can all create
-	// new packages, so materialize the package tree only after they have all completed.
-	k.AnalyzeInterfaceReferences()
-	k.AnalyzeRuntimeRecords()
-	k.AnalyzeEmbed()
-	k.Deps.FinishLoad(options.Imports)
-	utils.WaitDebugger("All analyzers and deps done")
-	k.Deps.ClearCaches()
+	finishAttribution(k, options.Imports)
 
 	if err := k.ValidateNativeCoverage(); err != nil {
 		return nil, nil, err
