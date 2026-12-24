@@ -15,6 +15,16 @@ import (
 func diffString(b Base) string {
 	switch b.ChangeType {
 	case changeTypeChange:
+		if b.From == 0 {
+			switch {
+			case b.To > 0:
+				return "+100%"
+			case b.To < 0:
+				return "-100%"
+			default:
+				return utils.PercentString(0)
+			}
+		}
 		sign := "+"
 		if b.To < b.From {
 			sign = ""

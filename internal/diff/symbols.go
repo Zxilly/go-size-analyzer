@@ -84,6 +84,13 @@ func indexSymbols(symbols []commonSymbol) map[symbolKey][]commonSymbol {
 	return index
 }
 
+func (s commonSymbol) reportedSize() *uint64 {
+	if s.Boundary == "address" {
+		return nil
+	}
+	return s.Size
+}
+
 func processSymbols(next, old *commonResult) ([]diffSymbol, []diagnostic) {
 	nextPackages, nextComplete := symbolInventories(next)
 	oldPackages, oldComplete := symbolInventories(old)
@@ -132,12 +139,12 @@ func processSymbols(next, old *commonResult) ([]diffSymbol, []diagnostic) {
 			var before, after *uint64
 			status := changeTypeChange
 			if len(a) == 1 {
-				before = a[0].Size
+				before = a[0].reportedSize()
 			} else {
 				status = changeTypeAdd
 			}
 			if len(b) == 1 {
-				after = b[0].Size
+				after = b[0].reportedSize()
 			} else {
 				status = changeTypeRemove
 			}

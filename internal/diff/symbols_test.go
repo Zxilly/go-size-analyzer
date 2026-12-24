@@ -80,6 +80,34 @@ func sizedSymbol(name string, addr, size uint64) commonSymbol {
 	return commonSymbol{Name: name, Type: "data", Addr: u64(addr), Size: u64(size)}
 }
 
+func TestStandaloneAddressOnlySymbol(t *testing.T) {
+	address, declared := sizedSymbol("x", 100, 0), sizedSymbol("x", 100, 16)
+	address.Boundary, declared.Boundary = "address", "declared"
+	unknown, known, empty := symbolReport(address), symbolReport(declared), symbolReport()
+	for _, tc := range []struct {
+		name      string
+		old, next *commonResult
+		status    changeType
+	}{
+		{"to declared", unknown, known, changeTypeChange},
+		{"from declared", known, unknown, changeTypeChange},
+		{"added", empty, unknown, changeTypeAdd},
+		{"removed", unknown, empty, changeTypeRemove},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changes, notes := processSymbols(tc.next, tc.old)
+			require.Contains(t, diagnosticCodes(notes), "symbol_metric_unavailable")
+			if tc.status == changeTypeChange {
+				require.Empty(t, changes)
+				return
+			}
+			require.Len(t, changes, 1)
+			require.Equal(t, tc.status, changes[0].ChangeType)
+			require.Nil(t, changes[0].Size)
+		})
+	}
+}
+
 func TestSymbolChangesSurviveEqualPackageSize(t *testing.T) {
 	a := symbolReport(sizedSymbol("p.Alpha.string", 100, 2048), sizedSymbol("p.Beta.string", 10000, 8192))
 	b := symbolReport(sizedSymbol("p.Alpha.string", 1000, 8192), sizedSymbol("p.Beta.string", 20000, 2048))

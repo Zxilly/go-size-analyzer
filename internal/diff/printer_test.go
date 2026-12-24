@@ -33,6 +33,12 @@ func TestDiffStringChangeTypeChangeReturnsPercentage(t *testing.T) {
 	assert.Equal(t, "-33.33%", diffString(b))
 }
 
+func TestDiffStringZeroBaseline(t *testing.T) {
+	for to, want := range map[int64]string{0: "0.00%", 16: "+100%", -16: "-100%"} {
+		assert.Equal(t, want, diffString(Base{To: to, ChangeType: changeTypeChange}))
+	}
+}
+
 func TestDiffStringChangeTypeAddReturnsAdd(t *testing.T) {
 	b := Base{ChangeType: changeTypeAdd}
 	assert.Equal(t, "+100%", diffString(b))

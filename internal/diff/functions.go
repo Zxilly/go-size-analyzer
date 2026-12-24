@@ -317,15 +317,19 @@ func comparePackageFunctions(pkg string, old, next functionInventory, missing ma
 		oldUsed[i], newUsed[j] = true, true
 		add(&old.items[i], &next.items[j])
 	}
-	// Protect exact, unambiguous identities before suppressing remaining legacy
-	// candidates. A collided generic instance must not hide another full name.
+	// A legacy-only collision makes every unmatched candidate ambiguous.
+	// A full-name collision only rules out fallback to a legacy-only entry.
+	ambiguous := func(f commonFunction) bool {
+		key := legacyKey(f)
+		return ambiguousLegacy[key] && (f.FullName == "" || len(oldKeys[key]) > 1 || len(newKeys[key]) > 1)
+	}
 	for i, f := range old.items {
-		if !oldUsed[i] && f.FullName == "" && ambiguousLegacy[legacyKey(f)] {
+		if !oldUsed[i] && ambiguous(f) {
 			oldUsed[i] = true
 		}
 	}
 	for i, f := range next.items {
-		if !newUsed[i] && f.FullName == "" && ambiguousLegacy[legacyKey(f)] {
+		if !newUsed[i] && ambiguous(f) {
 			newUsed[i] = true
 		}
 	}

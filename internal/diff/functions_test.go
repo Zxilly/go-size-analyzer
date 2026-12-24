@@ -133,6 +133,29 @@ func TestFunctionDiffIdentityCollisionsAreExplicit(t *testing.T) {
 	assert.Contains(t, diagnosticCodes(d.Diagnostics), "function_identity_collision")
 }
 
+func TestLegacyFunctionCollisionAcrossSchemas(t *testing.T) {
+	a, b := measured("g", 10, 0, 0), measured("g", 20, 0, 0)
+	a.FullName, b.FullName = "", ""
+	legacy := functionReport(a, b)
+	a.FullName, b.FullName = "p.g[int]", "p.g[string]"
+	current := functionReport(a, b)
+	for _, pair := range [][2]*commonResult{{current, legacy}, {legacy, current}} {
+		changes, notes := processFunctions(pair[0], pair[1])
+		require.Empty(t, changes)
+		require.Contains(t, diagnosticCodes(notes), "function_identity_collision")
+	}
+
+	// Exact matches remain comparable even alongside a legacy collision.
+	oldA, unnamed := a, b
+	oldA.CodeSize, unnamed.FullName = u64(8), ""
+	changes, notes := processFunctions(current, functionReport(unnamed, unnamed, oldA))
+	require.Len(t, changes, 1)
+	require.Equal(t, a.FullName, changes[0].FullName)
+	require.Equal(t, changeTypeChange, changes[0].ChangeType)
+	require.Equal(t, int64(2), changes[0].CodeSize.Delta)
+	require.Contains(t, diagnosticCodes(notes), "function_identity_collision")
+}
+
 func TestFunctionCollisionKeepsDistinctFullNameChanges(t *testing.T) {
 	a := measured("Read", 8, 0, 0)
 	a.Type, a.Receiver, a.FullName = "method", "Box", "p.Box[int].Read"
@@ -147,9 +170,13 @@ func TestFunctionCollisionKeepsDistinctFullNameChanges(t *testing.T) {
 			want      changeType
 		}{{ambiguous, other, changeTypeAdd}, {other, ambiguous, changeTypeRemove}} {
 			d := newDiffResult(tc.next, tc.old)
-			require.Len(t, d.Functions, 1)
-			require.Equal(t, distinct.FullName, d.Functions[0].FullName)
-			require.Equal(t, tc.want, d.Functions[0].ChangeType)
+			if collision.FullName == "" {
+				require.Empty(t, d.Functions)
+			} else {
+				require.Len(t, d.Functions, 1)
+				require.Equal(t, distinct.FullName, d.Functions[0].FullName)
+				require.Equal(t, tc.want, d.Functions[0].ChangeType)
+			}
 			require.Contains(t, diagnosticCodes(d.Diagnostics), "function_identity_collision")
 		}
 	}
