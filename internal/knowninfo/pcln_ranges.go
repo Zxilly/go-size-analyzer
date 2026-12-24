@@ -18,15 +18,19 @@ type pclnSpans struct {
 	order                                              binary.ByteOrder
 	base, ptr, field, header, names, pcs, funcs, count uint64
 	version                                            int
-	pcSizes                                            map[uint32]uint64
-	pcMax                                              map[uint32]int64
+	programs                                           map[uint32]pcProgram
+}
+
+type pcProgram struct {
+	size    uint64
+	maximum int64
 }
 
 func newPclnSpans(data []byte, base uint64) (*pclnSpans, error) {
 	if len(data) < 16 {
 		return nil, errors.New("short pclntab header")
 	}
-	p := &pclnSpans{data: data, base: base, ptr: uint64(data[7]), order: binary.LittleEndian, pcSizes: map[uint32]uint64{}, pcMax: map[uint32]int64{}}
+	p := &pclnSpans{data: data, base: base, ptr: uint64(data[7]), order: binary.LittleEndian, programs: make(map[uint32]pcProgram)}
 	version := func(m uint32) int {
 		switch m {
 		case 0xfffffffb:
@@ -116,8 +120,8 @@ func (p *pclnSpans) pcSize(off uint32) (uint64, error) {
 	if off == 0 {
 		return 0, nil
 	}
-	if size, ok := p.pcSizes[off]; ok {
-		return size, nil
+	if program, ok := p.programs[off]; ok {
+		return program.size, nil
 	}
 	start := p.pcs + uint64(off)
 	_, err := p.slice(start, 0)
@@ -142,8 +146,7 @@ func (p *pclnSpans) pcSize(off uint32) (uint64, error) {
 		position += uint64(n)
 		if value == 0 && !first {
 			size := position - start
-			p.pcSizes[off] = size
-			p.pcMax[off] = maximum
+			p.programs[off] = pcProgram{size: size, maximum: maximum}
 			return size, nil
 		}
 		current += int64(value>>1) ^ -int64(value&1)
@@ -161,8 +164,7 @@ func (p *pclnSpans) pcSize(off uint32) (uint64, error) {
 	return 0, errors.New("unterminated PC table")
 }
 
-func (p *pclnSpans) function(i uint64) ([]entity.AddrPos, entity.PclnSymbolSize, error) {
-	var spans []entity.AddrPos
+func (p *pclnSpans) function(i uint64, spans []entity.AddrPos) ([]entity.AddrPos, entity.PclnSymbolSize, error) {
 	sizes := entity.NewEmptyPclnSymbolSize()
 	if i >= p.count {
 		return nil, sizes, errors.New("function index outside pclntab")
@@ -256,7 +258,12 @@ func (p *pclnSpans) function(i uint64) ([]entity.AddrPos, entity.PclnSymbolSize,
 		if err != nil {
 			return nil, sizes, err
 		}
-		sizes.PCData[fmt.Sprintf("pcdata-%d", index)] = int(size + 4)
+		keys := [...]string{"pcdata-0", "pcdata-1", "pcdata-2", "pcdata-3"}
+		if index < uint64(len(keys)) {
+			sizes.PCData[keys[index]] = int(size + 4)
+		} else {
+			sizes.PCData[fmt.Sprintf("pcdata-%d", index)] = int(size + 4)
+		}
 	}
 	if p.stackMap != nil {
 		for index := uint64(0); index < min(nfd, 2); index++ {
@@ -281,7 +288,7 @@ func (p *pclnSpans) function(i uint64) ([]entity.AddrPos, entity.PclnSymbolSize,
 			if index == 3 && npc > 2 {
 				offset := p.order.Uint32(p.data[off+headSize+2*4:])
 				if offset != 0 {
-					maximum = p.pcMax[offset]
+					maximum = p.programs[offset].maximum
 				}
 			}
 			ranges := p.funcData(index, value, p.base+cell, maximum)
@@ -291,6 +298,10 @@ func (p *pclnSpans) function(i uint64) ([]entity.AddrPos, entity.PclnSymbolSize,
 			spans = append(spans, ranges...)
 			if sizes.AuxData == nil {
 				sizes.AuxData = map[string]uint64{}
+			}
+			if len(ranges) == 1 {
+				sizes.AuxData[funcDataKind(index)] = ranges[0].Size
+				continue
 			}
 			var parts []entity.FileRange
 			for _, r := range ranges {
@@ -303,18 +314,17 @@ func (p *pclnSpans) function(i uint64) ([]entity.AddrPos, entity.PclnSymbolSize,
 }
 
 func (k *KnownInfo) loadExactPclnRanges() error {
-	table, err := k.Gore.PCLNTab()
-	if err != nil {
-		return err
-	}
-	if len(table.Funcs) == 0 {
+	// LoadPackages already decoded this table. Asking GoRE for it again
+	// rebuilds every gosym.Func, line index and function name.
+	entries := k.Deps.pclnEntries
+	if len(entries) == 0 {
 		return nil
 	}
-	p, err := newPclnSpans(table.Funcs[0].LineTable.Data, k.PClnTabAddr)
+	p, err := newPclnSpans(k.Deps.pclnData, k.PClnTabAddr)
 	if err != nil {
 		return err
 	}
-	if p.count != uint64(len(table.Funcs)) {
+	if p.count != uint64(len(entries)) {
 		return errors.New("pclntab function count mismatch")
 	}
 	md, err := k.Gore.Moduledata()
@@ -357,22 +367,30 @@ func (k *KnownInfo) loadExactPclnRanges() error {
 		mapSizes[addr] = size
 		return entity.AddrPos{Addr: addr, Size: size, Type: entity.AddrTypeData}, true
 	}
-	functions := make(map[uint64][]*entity.Function)
+	functions := make(map[uint64][]*entity.Function, len(entries))
 	for fn := range k.Deps.Functions {
 		functions[fn.Addr] = append(functions[fn.Addr], fn)
 	}
-	for i, raw := range table.Funcs {
-		owners := functions[raw.Entry]
+	// SetPclnRanges takes a private copy. Reuse the temporary ranges across
+	// functions, never a slice owned by another function.
+	var scratch []entity.AddrPos
+	for i, entry := range entries {
+		owners := functions[entry]
 		if len(owners) == 0 {
 			continue
 		}
-		ranges, sizes, err := p.function(uint64(i))
+		ranges, sizes, err := p.function(uint64(i), scratch[:0])
 		if err != nil {
-			return fmt.Errorf("function %s metadata: %w", raw.Name, err)
+			return fmt.Errorf("function %s metadata: %w", owners[0].FullName, err)
 		}
+		scratch = ranges
 		for _, fn := range owners {
 			fn.PclnSize = sizes
-			fn.SetPclnRanges(append(fn.PclnRanges, ranges...))
+			if len(fn.PclnRanges) == 0 {
+				fn.SetPclnRanges(ranges)
+			} else {
+				fn.SetPclnRanges(append(fn.PclnRanges, ranges...))
+			}
 		}
 	}
 	pkg := k.getOrCreateVirtualPackage("runtime/pclntab", entity.PackageTypeGenerated)

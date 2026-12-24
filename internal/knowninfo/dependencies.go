@@ -21,6 +21,8 @@ type Dependencies struct {
 	// A view of GoRE's existing bytes. PCLNTab rebuilds the full function
 	// table on every call, even when only one inline frame is needed.
 	pclnData []byte
+	// Keep GoRE's translated entry PCs in table order, including aliases.
+	pclnEntries []uint64
 
 	TopPkgs entity.PackageMap
 	Trie    *trie.PathTrie[*entity.Package]
@@ -189,7 +191,11 @@ func (k *KnownInfo) LoadPackages(f *gore.GoFile, isWasm bool) error {
 	if err != nil {
 		return err
 	}
-	if !isWasm && len(pclntab.Funcs) > 0 && pclntab.Funcs[0].LineTable != nil {
+	if len(pclntab.Funcs) > 0 && pclntab.Funcs[0].LineTable != nil {
+		pkgs.pclnEntries = make([]uint64, len(pclntab.Funcs))
+		for i := range pclntab.Funcs {
+			pkgs.pclnEntries[i] = pclntab.Funcs[i].Entry
+		}
 		pkgs.pclnData = pclntab.Funcs[0].LineTable.Data
 	}
 	if w, ok := k.Wrapper.(*wrapper.WasmWrapper); ok {

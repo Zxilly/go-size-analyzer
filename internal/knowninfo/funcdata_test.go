@@ -67,9 +67,20 @@ func testFunctionDataReader(data []byte, order binary.ByteOrder) *functionDataRe
 }
 
 func TestPCProgramsCannotConsumeFollowingFunctionTable(t *testing.T) {
-	p := &pclnSpans{version: 120, funcs: 3, data: []byte{0, 2, 1, 0}, pcSizes: map[uint32]uint64{}, pcMax: map[uint32]int64{}}
+	p := &pclnSpans{version: 120, funcs: 3, data: []byte{0, 2, 1, 0}, programs: make(map[uint32]pcProgram)}
 	_, err := p.pcSize(1)
 	require.ErrorContains(t, err, "unterminated")
 	_, err = p.pcSize(3)
 	require.ErrorContains(t, err, "outside pctab")
+}
+
+func TestPCProgramCacheKeepsSizeAndMaximum(t *testing.T) {
+	// Two PC ranges. The value starts at -1, advances to 4 and falls to 2.
+	p := &pclnSpans{version: 120, funcs: 6, data: []byte{0, 10, 1, 3, 2, 0}, programs: make(map[uint32]pcProgram)}
+	for range 2 {
+		size, err := p.pcSize(1)
+		require.NoError(t, err)
+		require.Equal(t, uint64(5), size)
+		require.Equal(t, int64(4), p.programs[1].maximum)
+	}
 }
