@@ -184,9 +184,10 @@ func (k *KnownInfo) matchInterfaceSlots(word uint64) {
 	k.interfaceSlotHeap = nil
 	if len(k.interfaceSlots)+len(k.interfaceTargets) > maxInterfaceSlots {
 		for slot := range k.interfaceSlots {
-			if _, found := slices.BinarySearchFunc(k.interfaceTargets, slot, func(t interfaceTarget, addr uint64) int {
+			_, found := slices.BinarySearchFunc(k.interfaceTargets, slot, func(t interfaceTarget, addr uint64) int {
 				return cmp.Compare(t.slot, addr)
-			}); !found {
+			})
+			if !found {
 				delete(k.interfaceSlots, slot)
 			}
 		}

@@ -78,7 +78,7 @@ func runBatch(options internal.Options) error {
 	procs := runtime.GOMAXPROCS(0)
 	jobs = min(jobs, len(paths), procs)
 	options.WorkerLimit = procs / jobs
-	if err := runWeighted(weights, jobs, budget, func(i int) error {
+	err := runWeighted(weights, jobs, budget, func(i int) error {
 		// Stage reports separately, retaining neither the analysis nor an
 		// open descriptor after rendering. Publish only after every success.
 		one := specs[i : i+1]
@@ -95,7 +95,8 @@ func runBatch(options internal.Options) error {
 		err := one[0].file.Close()
 		one[0].file = nil
 		return err
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 	return commitOutputs(specs)

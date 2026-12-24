@@ -20,14 +20,16 @@ func TestBatchReports(t *testing.T) {
 	saved := Options
 	t.Cleanup(func() { Options = saved })
 	root := t.TempDir()
+	files, err := os.OpenRoot(root)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, files.Close()) })
 	data, err := os.ReadFile(filepath.Join(testutils.GetProjectRoot(t), "testdata", "wasm", "test.wasm"))
 	require.NoError(t, err)
 	out := filepath.Join(root, "reports")
 	args := []string{"--batch-dir", out, "--jobs", "2", "--batch-memory-mib", "512", "--compact"}
 	for _, name := range []string{"first", "second", "third"} {
-		path := filepath.Join(root, name)
-		require.NoError(t, os.WriteFile(path, data, 0o600))
-		args = append(args, path)
+		require.NoError(t, files.WriteFile(name, data, 0o600))
+		args = append(args, filepath.Join(root, name))
 	}
 	parser, err := kong.New(&Options, kong.Vars{"version": "test"})
 	require.NoError(t, err)
@@ -48,15 +50,15 @@ func TestBatchReports(t *testing.T) {
 	// A failed last input cannot publish a partially updated batch.
 	first := filepath.Join(out, "first.json")
 	require.NoError(t, os.WriteFile(first, []byte("old"), 0o600))
-	require.NoError(t, os.WriteFile(Options.More[0], nil, 0o600))
+	require.NoError(t, files.WriteFile("third", nil, 0o600))
 	Options.Jobs = 1
 	require.Error(t, run())
 	old, err := os.ReadFile(first)
 	require.NoError(t, err)
 	require.Equal(t, "old", string(old))
-	files, err := os.ReadDir(out)
+	reports, err := os.ReadDir(out)
 	require.NoError(t, err)
-	require.Len(t, files, 3)
+	require.Len(t, reports, 3)
 }
 
 func TestBatchRejectsAliasedPaths(t *testing.T) {
