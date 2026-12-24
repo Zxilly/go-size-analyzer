@@ -2,6 +2,8 @@ package internal
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	goversion "go/version"
 	"os"
 	"os/exec"
@@ -16,7 +18,6 @@ import (
 	"github.com/Zxilly/go-size-analyzer/internal/utils"
 
 	"github.com/Zxilly/go-size-analyzer/internal/entity"
-	"github.com/Zxilly/go-size-analyzer/internal/knowninfo"
 	analysisresult "github.com/Zxilly/go-size-analyzer/internal/result"
 )
 
@@ -247,9 +248,22 @@ func TestAnalyzeWASMPclntabRangesAreBounded(t *testing.T) {
 	require.Greater(t, count, 100)
 }
 
-func TestAnalyzeWasmRejectsUnexpectedWrapper(t *testing.T) {
-	_, _, err := analyzeWasm(&knowninfo.KnownInfo{}, Options{})
-	require.EqualError(t, err, "expected WebAssembly wrapper, got <nil>")
+func TestMetadataPassOutcome(t *testing.T) {
+	var p pipeline
+	err := p.metadata(entity.AnalyzerTyp, func() error {
+		return fmt.Errorf("type analysis: %w", gore.ErrNoGoVersionFound)
+	})
+	require.NoError(t, err)
+	require.Empty(t, p.analyzers)
+
+	err = p.metadata(entity.AnalyzerPclntabMeta, func() error { return nil })
+	require.NoError(t, err)
+	require.Equal(t, []entity.Analyzer{entity.AnalyzerPclntabMeta}, p.analyzers)
+
+	failed := errors.New("malformed metadata")
+	err = p.metadata(entity.AnalyzerTyp, func() error { return failed })
+	require.ErrorIs(t, err, failed)
+	require.Equal(t, []entity.Analyzer{entity.AnalyzerPclntabMeta}, p.analyzers)
 }
 
 func countSymbols(pkgs entity.PackageMap) int {
