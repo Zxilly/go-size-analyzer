@@ -95,16 +95,20 @@ func TestReferencesAfterDepthCutoff(t *testing.T) {
 func kindFixture(t *testing.T, cycle bool) *dwarf.Data {
 	t.Helper()
 	// CU, typedef with Go kind, const, struct with its own Go kind.
-	abbrev := []byte{1, 0x11, 1, 0, 0,
+	abbrev := []byte{
+		1, 0x11, 1, 0, 0,
 		2, 0x16, 0, 0x49, 0x13, 0x80, 0x52, 0x0b, 0, 0,
 		3, 0x26, 0, 0x49, 0x13, 0, 0,
-		4, 0x13, 0, 0x0b, 0x0b, 0x80, 0x52, 0x0b, 0, 0, 0}
+		4, 0x13, 0, 0x0b, 0x0b, 0x80, 0x52, 0x0b, 0, 0, 0,
+	}
 	target := byte(23)
 	if cycle {
 		target = 12
 	}
-	info := []byte{23, 0, 0, 0, 4, 0, 0, 0, 0, 0, 8, 1,
-		2, 18, 0, 0, 0, 24, 3, target, 0, 0, 0, 4, 16, 25, 0}
+	info := []byte{
+		23, 0, 0, 0, 4, 0, 0, 0, 0, 0, 8, 1,
+		2, 18, 0, 0, 0, 24, 3, target, 0, 0, 0, 4, 16, 25, 0,
+	}
 	d, err := dwarf.New(abbrev, nil, nil, info, nil, nil, nil, nil)
 	require.NoError(t, err)
 	return d
@@ -136,7 +140,8 @@ func embedLayout() *dwarf.StructType {
 	file := &dwarf.TypedefType{CommonType: dwarf.CommonType{Name: "embed.file"}, Type: &dwarf.StructType{CommonType: dwarf.CommonType{ByteSize: 48}}}
 	files := &dwarf.StructType{Kind: "struct", StructName: "[]embed.file", CommonType: dwarf.CommonType{ByteSize: 24}, Field: []*dwarf.StructField{
 		{Name: "array", Type: &dwarf.PtrType{CommonType: word, Type: file}},
-		{Name: "len", ByteOffset: 8, Type: length}, {Name: "cap", ByteOffset: 16, Type: length},
+		{Name: "len", ByteOffset: 8, Type: length},
+		{Name: "cap", ByteOffset: 16, Type: length},
 	}}
 	return &dwarf.StructType{StructName: "embed.FS", CommonType: word, Field: []*dwarf.StructField{
 		{Name: "files", Type: &dwarf.PtrType{CommonType: word, Type: files}},

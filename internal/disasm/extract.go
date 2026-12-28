@@ -137,14 +137,7 @@ func extractAmd64WithCalls(code []byte, pc uint64, calls barrierCalls, mem nativ
 					s.registerPairs(amd64ABI[:], amd64Position[dst])
 				}
 			} else if mem, ok := inst.Args[0].(x86asm.Mem); ok {
-				base := x86Register(mem.Base)
-				if inst.MemBytes <= 0 || mem.Index != 0 || mem.Segment != 0 || base < 0 {
-					s.stores = [16]memoryWord{}
-				} else if inst.MemBytes != 8 {
-					s.clobber(base, mem.Disp, int64(inst.MemBytes))
-				} else if barrierEnd <= pc || mem.Base != x86asm.R11 {
-					s.store(base, mem.Disp, w)
-				}
+				trackX86Store(&s, mem, inst.MemBytes, w, barrierEnd > pc)
 			} else if _, ok := inst.Args[0].(x86asm.Reg); ok {
 				s.reset()
 			}
@@ -163,6 +156,20 @@ func extractAmd64WithCalls(code []byte, pc uint64, calls barrierCalls, mem nativ
 		pc += uint64(inst.Len)
 	}
 	return s.candidates()
+}
+
+func trackX86Store(s *wordTracker, mem x86asm.Mem, width int, w trackedWord, inBarrier bool) {
+	base := x86Register(mem.Base)
+	switch {
+	case width <= 0 || mem.Index != 0 || mem.Segment != 0 || base < 0:
+		s.stores = [16]memoryWord{}
+	case width != 8:
+		s.clobber(base, mem.Disp, int64(width))
+	case !inBarrier || mem.Base != x86asm.R11:
+		s.store(base, mem.Disp, w)
+	default:
+		// Writes through R11 during a barrier do not describe an ordinary store.
+	}
 }
 
 // A fixed-width load proves access to exactly MemBytes at this address.

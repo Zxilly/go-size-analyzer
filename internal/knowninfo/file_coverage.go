@@ -52,6 +52,8 @@ func (k *KnownInfo) BuildFileCoverage(reader io.ReaderAt, sections []*entity.Sec
 				textMappings = append(textMappings, m)
 			case entity.SectionContentData:
 				dataMappings = append(dataMappings, m)
+			default:
+				// Other sections do not map text or data addresses.
 			}
 		}
 	}

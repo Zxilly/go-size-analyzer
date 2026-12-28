@@ -22,11 +22,16 @@ func fixtureBinPath(tb testing.TB) string {
 	if base == "" {
 		base = filepath.Join("..", "..", "scripts", "bins")
 	}
-	p := filepath.Join(base, "bin-linux-1.21-amd64")
-	if _, err := os.Stat(p); err != nil {
+	const name = "bin-linux-1.21-amd64"
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		tb.Skipf("fixture directory unavailable: %v", err)
+	}
+	defer func() { _ = root.Close() }()
+	if _, err := root.Stat(name); err != nil {
 		tb.Skipf("fixture binary unavailable: %v", err)
 	}
-	return p
+	return filepath.Join(base, name)
 }
 
 type auxRangeKey struct {
@@ -75,7 +80,7 @@ func normalizeAuxRanges(ranges []gore.TypeAuxRange) []auxRangeKey {
 	return out
 }
 
-func verifyCollectTypeAuxRangesOnBinary(t *testing.T, path string) (int, int, bool) {
+func verifyCollectTypeAuxRangesOnBinary(t *testing.T, path string) (total, shared int, ok bool) {
 	t.Helper()
 	f, err := utils.OpenBinary(path)
 	if err != nil {
@@ -124,13 +129,12 @@ func verifyCollectTypeAuxRangesOnBinary(t *testing.T, path string) (int, int, bo
 	wantNorm := normalizeAuxRanges(want)
 	require.Equal(t, wantNorm, gotNorm, "aux ranges mismatch on %s (got %d, want %d)", filepath.Base(path), len(gotNorm), len(wantNorm))
 
-	var sharedCount int
 	for _, r := range got {
 		if r.Owner == nil {
-			sharedCount++
+			shared++
 		}
 	}
-	return len(got), sharedCount, true
+	return len(got), shared, true
 }
 
 func TestCollectTypeAuxRangesMatchesGore(t *testing.T) {

@@ -34,6 +34,7 @@ func (w disasmScanWrapper) ReadAddr(addr, size uint64) ([]byte, error) {
 	off := addr - w.dataStart
 	return w.data[off : off+size], nil
 }
+
 func (disasmScanWrapper) LoadSymbols(func(string, uint64, uint64, entity.AddrType), func(uint64, uint64)) error {
 	return nil
 }
@@ -177,6 +178,8 @@ func TestWasmAccountingPreservesPclnFileSizeAndCoverage(t *testing.T) {
 			codeKnown = s.KnownSize
 		case "data":
 			dataKnown = s.KnownSize
+		default:
+			// This assertion only checks code and data sections.
 		}
 	}
 	require.Positive(t, codeKnown)

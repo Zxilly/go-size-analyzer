@@ -173,7 +173,9 @@ func (e *Extractor) ExtractWasm(body []wasmir.Instruction) []PossibleStr {
 			}
 			if inst.MemoryOffset > math.MaxUint32 {
 				s.stores = [16]memoryWord{}
-			} else if addr.relative {
+				continue
+			}
+			if addr.relative {
 				s.store(addr.base, addr.offset+int64(inst.MemoryOffset), value.word)
 			} else if addr.word.kind == wordConstant && addr.word.value <= math.MaxUint32-inst.MemoryOffset {
 				s.store(0, int64(addr.word.value+inst.MemoryOffset), value.word)

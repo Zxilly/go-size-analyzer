@@ -105,7 +105,7 @@ func TestHybridPEAndZeroVirtualSize(t *testing.T) {
 	require.Len(t, meta.Symbols, 3)
 	w.file.Symbols = []*pe.Symbol{{Name: "first", SectionNumber: 2}, {Name: "last", SectionNumber: 2, Value: 8}}
 	var names []string
-	require.NoError(t, w.LoadSymbols(func(name string, addr, size uint64, typ entity.AddrType) {
+	require.NoError(t, w.LoadSymbols(func(name string, _, _ uint64, typ entity.AddrType) {
 		require.Equal(t, entity.AddrTypeData, typ)
 		names = append(names, name)
 	}, nil))

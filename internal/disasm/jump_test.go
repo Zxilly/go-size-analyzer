@@ -150,7 +150,7 @@ func TestArm64JumpSignedGuard(t *testing.T) {
 	require.Equal(t, []PossibleStr{{Addr: jumpTestTable, Size: 24, Jump: true}},
 		JumpReferences(code, jumpTestCode-4, s.arch, jumpReader(s.targets), nil))
 
-	// AND W0, W0, #7 clears the sign bit even for a 32-bit comparison.
+	// Masking W0 with #7 clears the sign bit even for a 32-bit comparison.
 	code = append(descA64{0x12000800, 0x7100081f}.bytes(), s.code[4:]...)
 	require.Equal(t, []PossibleStr{{Addr: jumpTestTable, Size: 24, Jump: true}},
 		JumpReferences(code, jumpTestCode-4, s.arch, jumpReader(s.targets), nil))
