@@ -21,7 +21,7 @@ type aggregateMemory struct {
 	data []byte
 }
 
-func (m aggregateMemory) GoArch() string { return "amd64" }
+func (aggregateMemory) GoArch() string { return "amd64" }
 func (m aggregateMemory) ReadAddr(addr, size uint64) ([]byte, error) {
 	if addr < 0x1000 || addr-0x1000+size > uint64(len(m.data)) {
 		return nil, wrapper.ErrAddrNotFound
@@ -98,9 +98,11 @@ func (fixtureModule) ResolvePointer(raw, slot uint64) uint64 { return raw + slot
 func (fixtureModule) Data() gore.ModuleDataSection {
 	return gore.ModuleDataSection{Address: 1<<32 | 0x300, Length: 8}
 }
+
 func (fixtureModule) Bss() gore.ModuleDataSection {
 	return gore.ModuleDataSection{Address: 1<<32 | 0x400, Length: 8}
 }
+
 func (fixtureModule) Types() gore.ModuleDataSection {
 	return gore.ModuleDataSection{Address: 1<<32 | 0x500}
 }

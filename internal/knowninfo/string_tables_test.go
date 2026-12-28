@@ -203,6 +203,7 @@ type stringRangeModule struct{ gore.Moduledata }
 func (stringRangeModule) Types() gore.ModuleDataSection {
 	return gore.ModuleDataSection{Address: 0x1007}
 }
+
 func (stringRangeModule) NoPtrData() gore.ModuleDataSection {
 	return gore.ModuleDataSection{Address: 0x1006}
 }

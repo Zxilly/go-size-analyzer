@@ -95,9 +95,11 @@ func TestWasmRawGlobalOffsets(t *testing.T) {
 			if tc.op == 0x23 {
 				value = 1
 			}
-			data := []byte{0, 97, 115, 109, 1, 0, 0, 0,
+			data := []byte{
+				0, 97, 115, 109, 1, 0, 0, 0,
 				6, 11, 2, tc.typ, tc.mutable, tc.op, value, 11, tc.typ, 0, 0x23, 0, 11,
-				11, 9, 1, 0, 0x23, tc.index, 11, 3, 'a', 'b', 'c'}
+				11, 9, 1, 0, 0x23, tc.index, 11, 3, 'a', 'b', 'c',
+			}
 			w := &WasmWrapper{}
 			err := w.LoadRaw(bytes.NewReader(data), uint64(len(data)))
 			require.NoError(t, err)

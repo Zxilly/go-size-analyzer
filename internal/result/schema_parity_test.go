@@ -149,6 +149,8 @@ func extractMarshalerKeys(t *testing.T, path, recvType, funcName string) []strin
 			if ident, ok := node.Fun.(*ast.Ident); ok && ident.Name == "putString" && len(node.Args) >= 2 {
 				addLit(node.Args[1])
 			}
+		default:
+			// Other nodes do not introduce a schema key.
 		}
 		return true
 	})

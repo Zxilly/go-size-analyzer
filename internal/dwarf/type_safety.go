@@ -90,6 +90,8 @@ func checkedTypeSize(t dwarf.Type, depth int) (int64, bool) {
 					return 0, false, false
 				}
 			}
+		default:
+			// All other types use the byte size recorded in the DIE.
 		}
 		if n < 0 {
 			seen[t] = sizeInvalid

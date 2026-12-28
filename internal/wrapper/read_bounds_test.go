@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"debug/elf"
 	"debug/pe"
-	"github.com/blacktop/go-macho"
 	"io"
 	"math"
 	"testing"
+
+	"github.com/blacktop/go-macho"
 
 	"github.com/stretchr/testify/require"
 )

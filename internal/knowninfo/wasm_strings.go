@@ -35,7 +35,7 @@ func (k *KnownInfo) AnalyzeWasmStrings() {
 func (k *KnownInfo) recordWasmReference(w *wrapper.WasmWrapper, e *disasm.Extractor, fn *entity.Function, p disasm.PossibleStr) bool {
 	// Only exact loads can straddle sparse segments. Inferred strings
 	// and bulk copies need the stricter starting-byte check.
-	if !e.ValidateReference(p) && !(p.Read && w.FileDataOverlaps(p.Addr, p.Size)) {
+	if !e.ValidateReference(p) && (!p.Read || !w.FileDataOverlaps(p.Addr, p.Size)) {
 		return false
 	}
 	if p.Read || p.Copy {

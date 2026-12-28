@@ -41,6 +41,8 @@ func TestInvalidBatchDoesNotCreateDirectory(t *testing.T) {
 				Options.DiffTarget = root
 			case "jobs":
 				Options.Jobs = -1
+			default:
+				t.Fatalf("unknown test mode %q", mode)
 			}
 			require.Error(t, run())
 			require.NoDirExists(t, filepath.Join(root, "new"))

@@ -6,7 +6,6 @@ import (
 	"math"
 	"math/rand/v2"
 	"slices"
-	"sort"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -15,7 +14,7 @@ import (
 )
 
 // referenceFinish is an independent specification-level implementation of
-// FileLedger.Finish built purely on sort.Slice and plain Go maps/slices,
+// FileLedger.Finish built purely on comparison sorting and plain Go maps/slices,
 // without radix sort, attribute interning, lastStart coalescing, or dense
 // active-ID arrays.
 func referenceFinish(size uint64, claims []entity.FileClaim, groups map[string][]string, details bool) *entity.FileCoverage {
@@ -41,7 +40,7 @@ func referenceFinish(size uint64, claims []entity.FileClaim, groups map[string][
 			refEvent{at: c.Offset + c.Size, claim: i, delta: -1},
 		)
 	}
-	sort.Slice(events, func(i, j int) bool { return events[i].at < events[j].at })
+	slices.SortFunc(events, func(a, b refEvent) int { return cmp.Compare(a.at, b.at) })
 
 	result := &entity.FileCoverage{
 		Version:       2,
@@ -87,7 +86,7 @@ func bruteForceFinish(size uint64, claims []entity.FileClaim, groups map[string]
 		}
 		coords = append(coords, c.Offset, c.Offset+c.Size)
 	}
-	sort.Slice(coords, func(i, j int) bool { return coords[i] < coords[j] })
+	slices.Sort(coords)
 	coords = slices.Compact(coords)
 
 	result := &entity.FileCoverage{
@@ -132,7 +131,7 @@ func accumulateReferenceInterval(
 		for k := range m {
 			out = append(out, k)
 		}
-		sort.Strings(out)
+		slices.Sort(out)
 		return out
 	}
 
@@ -402,7 +401,7 @@ func TestFileLedgerDifferentialEdgeCases(t *testing.T) {
 				got := runLedger(t, tc.size, tc.claims, groups, details)
 				want := referenceFinish(tc.size, tc.claims, groups, details)
 				brute := bruteForceFinish(tc.size, tc.claims, groups, details)
-				require.Equal(t, brute, want, "reference oracle disagrees with brute force")
+				require.Equal(t, want, brute, "reference oracle disagrees with brute force")
 				require.Equal(t, want, got)
 				assertLedgerInvariants(t, tc.size, got, details)
 			}
@@ -492,7 +491,7 @@ func TestFileLedgerDifferentialRandomizedAndRadix(t *testing.T) {
 			assertLedgerInvariants(t, cfg.size, gotDetails, true)
 
 			if cfg.brute {
-				require.Equal(t, bruteForceFinish(cfg.size, claims, groups, true), wantDetails)
+				require.Equal(t, wantDetails, bruteForceFinish(cfg.size, claims, groups, true))
 			}
 
 			gotSummary := runLedger(t, cfg.size, claims, groups, false)

@@ -66,6 +66,8 @@ func scanGoTypeKinds(d *dwarf.Data, visit func(*dwarf.Entry)) (map[dwarf.Type]in
 			if next, ok := e.Val(dwarf.AttrType).(dwarf.Offset); ok {
 				edges[e.Offset] = next
 			}
+		default:
+			// Other tags do not add a by-value type edge.
 		}
 		kind, ok := e.Val(dwarf.Attr(0x2900)).(int64)
 		if ok && kind >= 17 && kind <= 26 {
@@ -96,6 +98,8 @@ func scanGoTypeKinds(d *dwarf.Data, visit func(*dwarf.Entry)) (map[dwarf.Type]in
 		switch t.(type) {
 		case *dwarf.TypedefType, *dwarf.QualType:
 			aliases = append(aliases, t)
+		default:
+			// Only aliases need kind propagation.
 		}
 	}
 	for _, t := range aliases {
