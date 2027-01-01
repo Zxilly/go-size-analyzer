@@ -32,7 +32,7 @@ jobs:
         working-directory: ./ui
         run: >-
           pnpm eslint .
-          --format @microsoft/eslint-formatter-sarif
+          --format ./node_modules/eslint-sarif-next/dist/index.js
           --output-file eslint-results.sarif
 
       - name: Upload analysis results to GitHub
